@@ -12,6 +12,52 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
 class CatalogRepositoryTest {
+    @Test fun migrationFromVersionTwoPreservesExistingValues() = runBlocking {
+        val path = Files.createTempDirectory("gasp-v2-").resolve("catalog.db")
+        BundledSQLiteDriver().open(path.toString()).use { connection ->
+            connection.execSQL("CREATE TABLE IF NOT EXISTS `razors` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `manufacturer` TEXT, `materialId` TEXT, `description` TEXT, `createdAt` TEXT NOT NULL, `updatedAt` TEXT NOT NULL, `revision` INTEGER NOT NULL, `deletedAt` TEXT, PRIMARY KEY(`id`), FOREIGN KEY(`materialId`) REFERENCES `materials`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )")
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_razors_materialId` ON `razors` (`materialId`)")
+            connection.execSQL("CREATE TABLE IF NOT EXISTS `history` (`id` TEXT NOT NULL, `razorId` TEXT NOT NULL, `event` TEXT NOT NULL, `beforeSnapshot` TEXT, `afterSnapshot` TEXT, `createdAt` TEXT NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`razorId`) REFERENCES `razors`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )")
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_history_razorId` ON `history` (`razorId`)")
+            connection.execSQL("CREATE TABLE IF NOT EXISTS `materials` (`id` TEXT NOT NULL, `label` TEXT NOT NULL, PRIMARY KEY(`id`))")
+            connection.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            connection.execSQL("INSERT INTO room_master_table (id,identity_hash) VALUES(42, '81366642287dd664f319964725cddf44')")
+            connection.execSQL("PRAGMA user_version = 2")
+            connection.execSQL("INSERT INTO materials (id,label) VALUES ('material','Steel')")
+            connection.execSQL("INSERT INTO razors (id,name,materialId,description,createdAt,updatedAt,revision) VALUES ('one','One','material','Existing','2020','2020',2)")
+            connection.execSQL("INSERT INTO history (id,razorId,event,createdAt) VALUES ('h','one','updated','2020')")
+        }
+        val db = openCatalog(path)
+        val item = CatalogRepository(db).razors.first().single()
+        assertEquals("one", item.id)
+        assertEquals("material", item.materialId)
+        assertEquals("Existing", item.description)
+        assertEquals(null, item.currentRecord)
+        assertEquals("in_collection", item.status)
+        assertEquals("h", db.catalogDao().history("one").single().id)
+        db.close()
+    }
+    @Test fun detailsSurviveReopenAndHistoryKeepsSnapshot() = runBlocking {
+        val path = Files.createTempDirectory("gasp-details-").resolve("catalog.db")
+        var db = openCatalog(path)
+        var repo = CatalogRepository(db)
+        val record = "  First line\nSecond line  "
+        val id = repo.save(null, "Razor", "Maker", null, "Description", model = "Model", country = "France", productionYear = "1900–1910", currentRecord = record)
+        db.close()
+        db = openCatalog(path); repo = CatalogRepository(db)
+        val item = repo.razors.first().single()
+        assertEquals("Model", item.model)
+        assertEquals("France", item.country)
+        assertEquals("1900–1910", item.productionYear)
+        assertEquals(record, item.currentRecord)
+        assertEquals("in_collection", item.status)
+        repo.save(id, "Razor", "Maker", null, "Description", item.revision, currentRecord = "Changed")
+        val history = db.catalogDao().history(id)
+        val previous = history.single { it.event == "created" }.afterSnapshot.orEmpty()
+        kotlin.test.assertTrue(previous.contains("First line"))
+        kotlin.test.assertFalse(previous.contains("Changed"))
+        db.close()
+    }
     @Test fun migrationPreservesCardsMaterialsAndHistory() = runBlocking {
         val path = Files.createTempDirectory("gasp-migration-").resolve("catalog.db")
         BundledSQLiteDriver().open(path.toString()).use { connection ->

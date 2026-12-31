@@ -20,7 +20,7 @@ class CatalogRepository(private val db: CatalogDatabase) {
     val razors = db.catalogDao().observeAll()
     val materials = db.catalogDao().observeMaterials()
     val deleted = db.catalogDao().observeDeleted()
-    suspend fun save(id: String?, name: String, manufacturer: String, materialId: String?, description: String, expectedRevision: Int? = null) = withContext(Dispatchers.IO) {
+    suspend fun save(id: String?, name: String, manufacturer: String, materialId: String?, description: String, expectedRevision: Int? = null, model: String = "", country: String = "", productionYear: String = "", currentRecord: String = "") = withContext(Dispatchers.IO) {
         val cleaned = name.trim()
         require(cleaned.isNotEmpty()) { "Введите название карточки" }
         db.useWriterConnection { connection -> connection.immediateTransaction {
@@ -30,7 +30,7 @@ class CatalogRepository(private val db: CatalogDatabase) {
             require(before?.deletedAt == null) { "Карточка находится в корзине" }
             require(materialId == null || dao.findMaterial(materialId) != null) { "Материал не найден" }
             val now = Instant.now().toString()
-            val current = RazorEntity(before?.id ?: UUID.randomUUID().toString(), cleaned, manufacturer.trim().ifEmpty { null }, materialId, description.trim().ifEmpty { null }, before?.createdAt ?: now, now, (before?.revision ?: 0) + 1)
+            val current = RazorEntity(before?.id ?: UUID.randomUUID().toString(), cleaned, manufacturer.trim().ifEmpty { null }, materialId, description.takeUnless { it.isBlank() }, before?.createdAt ?: now, now, (before?.revision ?: 0) + 1, model = model.trim().ifEmpty { null }, country = country.trim().ifEmpty { null }, productionYear = productionYear.trim().ifEmpty { null }, currentRecord = currentRecord.takeUnless { it.isBlank() }, status = before?.status ?: "in_collection")
             if (before == null) dao.insert(current) else dao.update(current)
             dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), current.id, if (before == null) "created" else "updated", before?.let(::snapshot), snapshot(current), now))
             current.id
@@ -61,7 +61,7 @@ class CatalogRepository(private val db: CatalogDatabase) {
         } }
     }
     private fun snapshot(value: RazorEntity): String = Json.encodeToString(buildJsonObject {
-        put("id", value.id); put("name", value.name); put("manufacturer", value.manufacturer); put("materialId", value.materialId); put("description", value.description); put("revision", value.revision); put("deletedAt", value.deletedAt)
+        put("id", value.id); put("name", value.name); put("manufacturer", value.manufacturer); put("materialId", value.materialId); put("description", value.description); put("model", value.model); put("country", value.country); put("productionYear", value.productionYear); put("currentRecord", value.currentRecord); put("status", value.status); put("revision", value.revision); put("deletedAt", value.deletedAt)
     })
 }
 
@@ -76,5 +76,15 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE razors ADD COLUMN model TEXT")
+        connection.execSQL("ALTER TABLE razors ADD COLUMN country TEXT")
+        connection.execSQL("ALTER TABLE razors ADD COLUMN productionYear TEXT")
+        connection.execSQL("ALTER TABLE razors ADD COLUMN currentRecord TEXT")
+        connection.execSQL("ALTER TABLE razors ADD COLUMN status TEXT NOT NULL DEFAULT 'in_collection'")
+    }
+}
+
 fun openCatalog(path: Path): CatalogDatabase = Room.databaseBuilder<CatalogDatabase>(name = path.toAbsolutePath().toString())
-    .addMigrations(MIGRATION_1_2).setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).build()
+    .addMigrations(MIGRATION_1_2, MIGRATION_2_3).setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).build()

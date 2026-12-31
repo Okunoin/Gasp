@@ -19,7 +19,7 @@ kotlin {
             implementation(libs.serialization.json)
         }
         commonTest.dependencies { implementation(kotlin("test")) }
-        val desktopMain by getting { dependencies { implementation(compose.desktop.currentOs) } }
+        val desktopMain by getting { dependencies { implementation(compose.desktop.currentOs); implementation(libs.coroutines.swing) } }
     }
 }
 
