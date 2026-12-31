@@ -22,6 +22,9 @@ data class RazorEntity(
     val productionYear: String? = null,
     val currentRecord: String? = null,
     @ColumnInfo(defaultValue = "'in_collection'") val status: String = "in_collection",
+    val spineMeasurement: String? = null,
+    val bladeWidthRecord: String? = null,
+    val acquiredOn: String? = null,
 )
 
 @Entity(tableName = "history", indices = [Index("razorId")], foreignKeys = [ForeignKey(entity = RazorEntity::class, parentColumns = ["id"], childColumns = ["razorId"])])
@@ -56,7 +59,7 @@ interface CatalogDao {
     suspend fun history(id: String): List<HistoryEntity>
 }
 
-@Database(entities = [RazorEntity::class, HistoryEntity::class, MaterialEntity::class], version = 3)
+@Database(entities = [RazorEntity::class, HistoryEntity::class, MaterialEntity::class], version = 4)
 @ConstructedBy(CatalogDatabaseConstructor::class)
 abstract class CatalogDatabase : RoomDatabase() { abstract fun catalogDao(): CatalogDao }
 
