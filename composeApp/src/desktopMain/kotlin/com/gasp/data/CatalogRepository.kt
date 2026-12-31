@@ -1,0 +1,80 @@
+package com.gasp.data
+
+import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.execSQL
+import androidx.room.useWriterConnection
+import androidx.room.immediateTransaction
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import java.nio.file.Path
+import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+class CatalogRepository(private val db: CatalogDatabase) {
+    val razors = db.catalogDao().observeAll()
+    val materials = db.catalogDao().observeMaterials()
+    val deleted = db.catalogDao().observeDeleted()
+    suspend fun save(id: String?, name: String, manufacturer: String, materialId: String?, description: String, expectedRevision: Int? = null) = withContext(Dispatchers.IO) {
+        val cleaned = name.trim()
+        require(cleaned.isNotEmpty()) { "Введите название карточки" }
+        db.useWriterConnection { connection -> connection.immediateTransaction {
+            val dao = db.catalogDao()
+            val before = id?.let { dao.find(it) ?: error("Карточка не найдена") }
+            require(before == null || expectedRevision == before.revision) { "Карточка изменилась. Отмените редактирование и откройте её заново" }
+            require(before?.deletedAt == null) { "Карточка находится в корзине" }
+            require(materialId == null || dao.findMaterial(materialId) != null) { "Материал не найден" }
+            val now = Instant.now().toString()
+            val current = RazorEntity(before?.id ?: UUID.randomUUID().toString(), cleaned, manufacturer.trim().ifEmpty { null }, materialId, description.trim().ifEmpty { null }, before?.createdAt ?: now, now, (before?.revision ?: 0) + 1)
+            if (before == null) dao.insert(current) else dao.update(current)
+            dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), current.id, if (before == null) "created" else "updated", before?.let(::snapshot), snapshot(current), now))
+            current.id
+        } }
+    }
+    suspend fun addMaterial(label: String): String = withContext(Dispatchers.IO) {
+        val normalized = label.trim()
+        require(normalized.isNotEmpty()) { "Введите название материала" }
+        db.useWriterConnection { connection -> connection.immediateTransaction {
+            val dao = db.catalogDao()
+            dao.findMaterialByLabel(normalized)?.id ?: UUID.randomUUID().toString().also { dao.insertMaterial(MaterialEntity(it, normalized)) }
+        } }
+    }
+    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        db.useWriterConnection { connection -> connection.immediateTransaction {
+            val dao = db.catalogDao(); val before = dao.find(id) ?: error("Карточка не найдена")
+            require(before.deletedAt == null) { "Карточка уже удалена" }
+            val now = Instant.now().toString(); val after = before.copy(deletedAt = now, updatedAt = now, revision = before.revision + 1)
+            dao.update(after); dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), id, "deleted", snapshot(before), snapshot(after), now))
+        } }
+    }
+    suspend fun restore(id: String) = withContext(Dispatchers.IO) {
+        db.useWriterConnection { connection -> connection.immediateTransaction {
+            val dao = db.catalogDao(); val before = dao.find(id) ?: error("Карточка не найдена")
+            require(before.deletedAt != null) { "Карточка не удалена" }
+            val now = Instant.now().toString(); val after = before.copy(deletedAt = null, updatedAt = now, revision = before.revision + 1)
+            dao.update(after); dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), id, "restored", snapshot(before), snapshot(after), now))
+        } }
+    }
+    private fun snapshot(value: RazorEntity): String = Json.encodeToString(buildJsonObject {
+        put("id", value.id); put("name", value.name); put("manufacturer", value.manufacturer); put("materialId", value.materialId); put("description", value.description); put("revision", value.revision); put("deletedAt", value.deletedAt)
+    })
+}
+
+private val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("CREATE TABLE IF NOT EXISTS `materials` (`id` TEXT NOT NULL, `label` TEXT NOT NULL, PRIMARY KEY(`id`))")
+        connection.execSQL("INSERT INTO materials(id, label) SELECT lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-a' || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))), trim(material) FROM razors WHERE material IS NOT NULL AND trim(material) <> '' GROUP BY trim(material)")
+        connection.execSQL("ALTER TABLE razors ADD COLUMN materialId TEXT REFERENCES materials(id) ON UPDATE NO ACTION ON DELETE NO ACTION")
+        connection.execSQL("UPDATE razors SET materialId = (SELECT id FROM materials WHERE label = trim(razors.material)) WHERE material IS NOT NULL AND trim(material) <> ''")
+        connection.execSQL("ALTER TABLE razors DROP COLUMN material")
+        connection.execSQL("CREATE INDEX IF NOT EXISTS index_razors_materialId ON razors(materialId)")
+    }
+}
+
+fun openCatalog(path: Path): CatalogDatabase = Room.databaseBuilder<CatalogDatabase>(name = path.toAbsolutePath().toString())
+    .addMigrations(MIGRATION_1_2).setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).build()
