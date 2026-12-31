@@ -1,0 +1,54 @@
+# Kotlin / Gradle
+.gradle/
+.kotlin/
+**/build/
+out/
+local.properties
+# IDE
+.idea/
+*.iml
+.vscode/
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+# Private runtime data
+GaspVault/
+vault/
+vaults/
+private/
+imports/
+backups/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+*.xlsx
+*.xlsm
+*.xls
+# Credentials
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.pfx
+*.p12
+*.pem
+*.key
+*.log
+secrets/
+credentials/
+# Local assistant instructions and session data
+AGENTS.md
+CLAUDE.md
+.claude/
+.codex/
+.agents/
+.cursor/
+.aider*
+.continue/
+.github/copilot-instructions.md
+# Distribution output
+*.msi
+*.exe

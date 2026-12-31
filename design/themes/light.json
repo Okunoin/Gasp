@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "name": "Light",
+  "mode": "light",
+  "colors": {
+    "sidebar": "#F0F1F4",
+    "workspace": "#FFFFFF",
+    "surface": "#F6F7FA",
+    "border": "#D8DAE2",
+    "accent": "#6750B0",
+    "onAccent": "#FFFFFF",
+    "text": "#25262C",
+    "secondary": "#555965",
+    "success": "#286D52",
+    "error": "#A73D43",
+    "selection": "#E9E4FA"
+  },
+  "typography": {
+    "bodyFamily": "Inter",
+    "monoFamily": "JetBrains Mono",
+    "bodySp": 14,
+    "captionSp": 12,
+    "titleSp": 26
+  },
+  "layout": {
+    "ribbonDp": 44,
+    "sidebarDp": 248,
+    "inspectorDp": 288,
+    "tabHeightDp": 36,
+    "treeRowDp": 30,
+    "cellHeightDp": 32
+  },
+  "radiusDp": {
+    "small": 4,
+    "medium": 6,
+    "large": 8
+  },
+  "spacingDp": [
+    4,
+    8,
+    12,
+    16,
+    24,
+    32
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "name": "Graphite",
+  "mode": "dark",
+  "colors": {
+    "sidebar": "#191A1D",
+    "workspace": "#202124",
+    "surface": "#292B30",
+    "border": "#36383F",
+    "accent": "#A294E8",
+    "onAccent": "#191A1D",
+    "text": "#E4E4E7",
+    "secondary": "#9B9DA7",
+    "success": "#82B9A1",
+    "error": "#D98484",
+    "selection": "#383345"
+  },
+  "typography": {
+    "bodyFamily": "Inter",
+    "monoFamily": "JetBrains Mono",
+    "bodySp": 14,
+    "captionSp": 12,
+    "titleSp": 26
+  },
+  "layout": {
+    "ribbonDp": 44,
+    "sidebarDp": 248,
+    "inspectorDp": 288,
+    "tabHeightDp": 36,
+    "treeRowDp": 30,
+    "cellHeightDp": 32
+  },
+  "radiusDp": {
+    "small": 4,
+    "medium": 6,
+    "large": 8
+  },
+  "spacingDp": [
+    4,
+    8,
+    12,
+    16,
+    24,
+    32
+  ]
+}
