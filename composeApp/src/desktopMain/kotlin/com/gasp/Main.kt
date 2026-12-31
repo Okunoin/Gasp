@@ -7,11 +7,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import javax.swing.JOptionPane
 
 fun main(args: Array<String>) = application {
-    Window(onCloseRequest = ::exitApplication, title = "Gasp", state = rememberWindowState(width = 1280.dp, height = 720.dp)) {
-        val model = remember { CollectionModel(persistSettings = "--smoke-test" !in args) }
-        DisposableEffect(model) { onDispose { model.close() } }
+    val model = remember { CollectionModel(persistSettings = "--smoke-test" !in args) }
+    DisposableEffect(model) { onDispose { model.close() } }
+    Window(onCloseRequest = {
+        when {
+            model.state.value.saving -> JOptionPane.showMessageDialog(null, "Дождитесь завершения сохранения.", "Gasp", JOptionPane.INFORMATION_MESSAGE)
+            model.state.value.editing -> if (JOptionPane.showConfirmDialog(null, "Несохранённые изменения будут потеряны. Закрыть окно?", "Gasp", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION) exitApplication()
+            else -> exitApplication()
+        }
+    }, title = "Gasp", state = rememberWindowState(width = 1280.dp, height = 720.dp)) {
         CollectionApp(model)
         if ("--smoke-test" in args) {
             LaunchedEffect(Unit) { exitApplication() }

@@ -21,15 +21,17 @@ import javax.swing.JFileChooser
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-data class CollectionState(val items: List<RazorEntity> = emptyList(), val deleted: List<RazorEntity> = emptyList(), val materials: List<MaterialEntity> = emptyList(), val selectedId: String? = null, val editRevision: Int? = null, val loading: Boolean = false, val ready: Boolean = false, val saving: Boolean = false, val error: String? = null, val editing: Boolean = false, val name: String = "", val manufacturer: String = "", val model: String = "", val country: String = "", val productionYear: String = "", val currentRecord: String = "", val materialId: String? = null, val newMaterial: String = "", val description: String = "", val search: String = "", val confirmDelete: Boolean = false)
+data class CollectionState(val themeName: String = "Graphite", val items: List<RazorEntity> = emptyList(), val deleted: List<RazorEntity> = emptyList(), val materials: List<MaterialEntity> = emptyList(), val selectedId: String? = null, val editRevision: Int? = null, val loading: Boolean = false, val ready: Boolean = false, val saving: Boolean = false, val error: String? = null, val editing: Boolean = false, val name: String = "", val manufacturer: String = "", val model: String = "", val country: String = "", val productionYear: String = "", val currentRecord: String = "", val spineMeasurement: String = "", val bladeWidthRecord: String = "", val acquiredOn: String = "", val materialId: String? = null, val newMaterial: String = "", val description: String = "", val search: String = "", val confirmDelete: Boolean = false)
 
-class CollectionModel(private val persistSettings: Boolean = true) {
+class CollectionModel(
+    persistSettings: Boolean = true,
+    private val prefs: Preferences? = if (persistSettings) Preferences.userRoot().node("com/gasp/catalog") else null,
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val prefs = if (persistSettings) Preferences.userRoot().node("com/gasp/catalog") else null
     private var db: CatalogDatabase? = null
     private var repo: CatalogRepository? = null
     private var observer: Job? = null
-    private val mutable = MutableStateFlow(CollectionState())
+    private val mutable = MutableStateFlow(CollectionState(themeName = prefs?.get("theme", "Graphite") ?: "Graphite"))
     val state: StateFlow<CollectionState> = mutable.asStateFlow()
     init { prefs?.get("vault", null)?.let { openVault(Path.of(it)) } }
     fun chooseVault() {
@@ -48,15 +50,22 @@ class CollectionModel(private val persistSettings: Boolean = true) {
                 }
                 observer?.cancelAndJoin(); db?.close(); db = opened; repo = CatalogRepository(opened)
                 prefs?.put("vault", path.toAbsolutePath().toString())
-                mutable.value = CollectionState(ready = true)
+                mutable.value = CollectionState(ready = true, themeName = mutable.value.themeName)
                 observer = scope.launch { try { combine(repo!!.razors, repo!!.deleted, repo!!.materials) { items, deleted, materials -> Triple(items, deleted, materials) }.collect { (items, deleted, materials) -> mutable.update { it.copy(items = items, deleted = deleted, materials = materials) } } } catch (e: Exception) { mutable.update { it.copy(error = "Не удалось загрузить коллекцию: ${e.message}") } } }
             } catch (e: Exception) { mutable.update { it.copy(loading = false, error = "Не удалось открыть хранилище: ${e.message}") } }
         }
     }
+    fun chooseTheme(name: String) {
+        if (Theme.entries.none { it.label == name }) return
+        try {
+            prefs?.put("theme", name)
+            mutable.update { it.copy(themeName = name) }
+        } catch (e: Exception) { mutable.update { it.copy(error = "Не удалось сохранить тему: ${e.message}") } }
+    }
     fun select(id: String?) { mutable.update { it.copy(selectedId = id, editing = false, confirmDelete = false, error = null) } }
-    fun create() { mutable.update { it.copy(selectedId = null, editRevision = null, confirmDelete = false, editing = true, name = "", manufacturer = "", model = "", country = "", productionYear = "", currentRecord = "", materialId = null, newMaterial = "", description = "", error = null) } }
-    fun edit() { val item = state.value.items.find { it.id == state.value.selectedId } ?: return; mutable.update { it.copy(editing = true, confirmDelete = false, editRevision = item.revision, name = item.name, manufacturer = item.manufacturer.orEmpty(), model = item.model.orEmpty(), country = item.country.orEmpty(), productionYear = item.productionYear.orEmpty(), currentRecord = item.currentRecord.orEmpty(), materialId = item.materialId, newMaterial = "", description = item.description.orEmpty(), error = null) } }
-    fun field(name: String? = null, manufacturer: String? = null, model: String? = null, country: String? = null, productionYear: String? = null, currentRecord: String? = null, newMaterial: String? = null, description: String? = null, search: String? = null) { mutable.update { it.copy(name = name ?: it.name, manufacturer = manufacturer ?: it.manufacturer, model = model ?: it.model, country = country ?: it.country, productionYear = productionYear ?: it.productionYear, currentRecord = currentRecord ?: it.currentRecord, newMaterial = newMaterial ?: it.newMaterial, description = description ?: it.description, search = search ?: it.search) } }
+    fun create() { mutable.update { it.copy(selectedId = null, editRevision = null, confirmDelete = false, editing = true, name = "", manufacturer = "", model = "", country = "", productionYear = "", currentRecord = "", spineMeasurement = "", bladeWidthRecord = "", acquiredOn = "", materialId = null, newMaterial = "", description = "", error = null) } }
+    fun edit() { val item = state.value.items.find { it.id == state.value.selectedId } ?: return; mutable.update { it.copy(editing = true, confirmDelete = false, editRevision = item.revision, name = item.name, manufacturer = item.manufacturer.orEmpty(), model = item.model.orEmpty(), country = item.country.orEmpty(), productionYear = item.productionYear.orEmpty(), currentRecord = item.currentRecord.orEmpty(), spineMeasurement = item.spineMeasurement.orEmpty(), bladeWidthRecord = item.bladeWidthRecord.orEmpty(), acquiredOn = item.acquiredOn.orEmpty(), materialId = item.materialId, newMaterial = "", description = item.description.orEmpty(), error = null) } }
+    fun field(name: String? = null, manufacturer: String? = null, model: String? = null, country: String? = null, productionYear: String? = null, currentRecord: String? = null, spineMeasurement: String? = null, bladeWidthRecord: String? = null, acquiredOn: String? = null, newMaterial: String? = null, description: String? = null, search: String? = null) { mutable.update { it.copy(name = name ?: it.name, manufacturer = manufacturer ?: it.manufacturer, model = model ?: it.model, country = country ?: it.country, productionYear = productionYear ?: it.productionYear, currentRecord = currentRecord ?: it.currentRecord, spineMeasurement = spineMeasurement ?: it.spineMeasurement, bladeWidthRecord = bladeWidthRecord ?: it.bladeWidthRecord, acquiredOn = acquiredOn ?: it.acquiredOn, newMaterial = newMaterial ?: it.newMaterial, description = description ?: it.description, search = search ?: it.search, error = null) } }
     fun selectMaterial(id: String?) { mutable.update { it.copy(materialId = id) } }
     fun addMaterial() {
         val label = state.value.newMaterial
@@ -70,7 +79,7 @@ class CollectionModel(private val persistSettings: Boolean = true) {
     fun save() {
         val s = state.value; if (s.saving) return
         scope.launch { mutable.update { it.copy(saving = true, error = null) }; try {
-            val id = requireNotNull(repo).save(s.selectedId, s.name, s.manufacturer, s.materialId, s.description, s.editRevision, s.model, s.country, s.productionYear, s.currentRecord)
+            val id = requireNotNull(repo).save(s.selectedId, s.name, s.manufacturer, s.materialId, s.description, s.editRevision, s.model, s.country, s.productionYear, s.currentRecord, s.spineMeasurement, s.bladeWidthRecord, s.acquiredOn)
             mutable.update { it.copy(saving = false, editing = false, selectedId = id) }
         } catch (e: Exception) { mutable.update { it.copy(saving = false, error = e.message ?: "Ошибка сохранения") } } }
     }
@@ -83,8 +92,19 @@ class CollectionModel(private val persistSettings: Boolean = true) {
 @Composable
 fun CollectionApp(model: CollectionModel) {
     val s by model.state.collectAsState()
-    var theme by remember { mutableStateOf(Theme.Graphite) }
+    val theme = Theme.entries.firstOrNull { it.label == s.themeName } ?: Theme.Graphite
     var gallery by remember { mutableStateOf(true) }
+    var materialFilter by remember { mutableStateOf<MaterialFilter>(MaterialFilter.All) }
+    var sort by remember { mutableStateOf(CatalogSort.NameAscending) }
+    var filterExpanded by remember { mutableStateOf(false) }
+    var sortExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(s.loading) {
+        if (s.loading) {
+            materialFilter = MaterialFilter.All
+            filterExpanded = false
+            sortExpanded = false
+        }
+    }
     val p = theme.palette
     val current = s.items.find { it.id == s.selectedId }
     fun materialLabel(id: String?) = s.materials.find { it.id == id }?.label ?: "—"
@@ -97,7 +117,7 @@ fun CollectionApp(model: CollectionModel) {
                 Btn("Коллекция", p, !s.editing && !s.saving) { model.select(null) }
                 Spacer(Modifier.height(16.dp)); Btn("Хранилище…", p, !s.loading && !s.saving && !s.editing) { model.chooseVault() }
                 Spacer(Modifier.height(24.dp)); Txt("Тема", p)
-                Theme.entries.forEach { t -> Btn((if (t == theme) "✓ " else "") + t.label, p) { theme = t } }
+                Theme.entries.forEach { t -> Btn((if (t == theme) "✓ " else "") + t.label, p) { model.chooseTheme(t.label) } }
             }
             Column(Modifier.weight(1f).fillMaxHeight().padding(24.dp).verticalScroll(rememberScrollState())) {
                 if (!sidebar) Row { Btn("Коллекция", p, !s.editing && !s.saving) { model.select(null) }; Spacer(Modifier.width(8.dp)); Btn("Хранилище…", p, !s.editing && !s.saving && !s.loading) { model.chooseVault() } }
@@ -107,11 +127,14 @@ fun CollectionApp(model: CollectionModel) {
                 s.error?.let { Txt(it, p); Spacer(Modifier.height(12.dp)) }
                 if (!s.ready && !s.loading) { Txt("Выберите папку для локального хранилища.", p); Btn("Выбрать папку", p) { model.chooseVault() } }
                 else if (s.ready && s.editing) {
-                    Field("Название *", s.name, p, enabled = !s.saving) { model.field(name = it) }
+                    Field("Название *", s.name, p, enabled = !s.saving, error = s.error?.takeIf { it == "Введите название карточки" }) { model.field(name = it) }
                     Field("Производитель", s.manufacturer, p, enabled = !s.saving) { model.field(manufacturer = it) }
                     Field("Модель", s.model, p, enabled = !s.saving) { model.field(model = it) }
                     Field("Страна", s.country, p, enabled = !s.saving) { model.field(country = it) }
                     Field("Год или период производства", s.productionYear, p, enabled = !s.saving) { model.field(productionYear = it) }
+                    Field("Обух, архивное измерение (мм)", s.spineMeasurement, p, enabled = !s.saving, error = s.error?.takeIf { it.startsWith("Обух:") }) { model.field(spineMeasurement = it) }
+                    Field("Ширина полотна, архивное измерение (мм)", s.bladeWidthRecord, p, enabled = !s.saving, error = s.error?.takeIf { it.startsWith("Ширина полотна:") }) { model.field(bladeWidthRecord = it) }
+                    Field("Дата приобретения (ГГГГ-ММ-ДД)", s.acquiredOn, p, enabled = !s.saving, error = s.error?.takeIf { it.startsWith("Дата приобретения:") }) { model.field(acquiredOn = it) }
                     Field("Текущее состояние", s.currentRecord, p, multiline = true, enabled = !s.saving) { model.field(currentRecord = it) }
                     Txt("Материал: ${materialLabel(s.materialId)}", p)
                     Btn((if (s.materialId == null) "✓ " else "") + "Неизвестен", p, !s.saving) { model.selectMaterial(null) }
@@ -126,6 +149,9 @@ fun CollectionApp(model: CollectionModel) {
                     Txt("Модель: ${current.model ?: "—"}", p); Spacer(Modifier.height(8.dp))
                     Txt("Страна: ${current.country ?: "—"}", p); Spacer(Modifier.height(8.dp))
                     Txt("Год или период: ${current.productionYear ?: "—"}", p); Spacer(Modifier.height(8.dp))
+                    Txt("Обух (архивное измерение): ${current.spineMeasurement?.let { "$it мм" } ?: "—"}", p); Spacer(Modifier.height(8.dp))
+                    Txt("Ширина полотна (архивное измерение): ${current.bladeWidthRecord?.let { "$it мм" } ?: "—"}", p); Spacer(Modifier.height(8.dp))
+                    Txt("Дата приобретения: ${current.acquiredOn ?: "—"}", p); Spacer(Modifier.height(8.dp))
                     Txt("Текущее состояние: ${current.currentRecord ?: "—"}", p); Spacer(Modifier.height(8.dp))
                     Txt("Материал: ${materialLabel(current.materialId)}", p); Spacer(Modifier.height(8.dp))
                     Txt("Описание: ${current.description ?: "—"}", p); Spacer(Modifier.height(16.dp))
@@ -140,7 +166,23 @@ fun CollectionApp(model: CollectionModel) {
                         Btn((if (!gallery) "✓ " else "") + "Список", p) { gallery = false }
                     }
                     Spacer(Modifier.height(12.dp))
-                    val filtered = s.items.filter { it.name.contains(s.search, true) || it.manufacturer.orEmpty().contains(s.search, true) || it.model.orEmpty().contains(s.search, true) || it.country.orEmpty().contains(s.search, true) || materialLabel(it.materialId).contains(s.search, true) }
+                    val filterLabel = when (val filter = materialFilter) {
+                        MaterialFilter.All -> "Все материалы"
+                        MaterialFilter.Unknown -> "Неизвестный материал"
+                        is MaterialFilter.Selected -> materialLabel(filter.id)
+                    }
+                    Btn("Материал: $filterLabel ▾", p) { filterExpanded = !filterExpanded }
+                    if (filterExpanded) {
+                        Btn("Все материалы", p) { materialFilter = MaterialFilter.All; filterExpanded = false }
+                        Btn("Неизвестный материал", p) { materialFilter = MaterialFilter.Unknown; filterExpanded = false }
+                        s.materials.forEach { material -> Btn(material.label, p) { materialFilter = MaterialFilter.Selected(material.id); filterExpanded = false } }
+                    }
+                    Btn("Сортировка: ${sort.label} ▾", p) { sortExpanded = !sortExpanded }
+                    if (sortExpanded) CatalogSort.entries.forEach { option -> Btn(option.label, p) { sort = option; sortExpanded = false } }
+                    Spacer(Modifier.height(12.dp))
+                    val filtered = catalogView(s.items, s.materials, s.search, materialFilter, sort)
+                    Txt("Найдено: ${filtered.size}", p)
+                    Spacer(Modifier.height(8.dp))
                     if (filtered.isEmpty()) Txt(if (s.items.isEmpty()) "Коллекция пока пуста" else "Ничего не найдено", p)
                     if (gallery) {
                         filtered.chunked(if (sidebar) 2 else 1).forEach { row ->
@@ -177,4 +219,4 @@ fun CollectionApp(model: CollectionModel) {
     var focused by remember { mutableStateOf(false) }
     Box(Modifier.padding(vertical = 3.dp).border(if (focused) 2.dp else 1.dp, if (focused) p.accent else p.border, RoundedCornerShape(6.dp)).background(p.surface, RoundedCornerShape(6.dp)).onFocusChanged { focused = it.isFocused }.clickable(enabled = enabled, onClick = click).padding(horizontal = 12.dp, vertical = 8.dp)) { Txt(value, p) }
 }
-@Composable private fun Field(label: String, value: String, p: Palette, multiline: Boolean = false, enabled: Boolean = true, onChange: (String) -> Unit) { Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) { Txt(label, p); Spacer(Modifier.height(5.dp)); BasicTextField(value, onChange, modifier = Modifier.fillMaxWidth().border(1.dp, p.border, RoundedCornerShape(6.dp)).background(p.surface).padding(10.dp), textStyle = TextStyle(color = p.text, fontSize = 14.sp), cursorBrush = SolidColor(p.accent), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1) } }
+@Composable private fun Field(label: String, value: String, p: Palette, multiline: Boolean = false, enabled: Boolean = true, error: String? = null, onChange: (String) -> Unit) { Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) { Txt(label, p); Spacer(Modifier.height(5.dp)); BasicTextField(value, onChange, modifier = Modifier.fillMaxWidth().border(1.dp, p.border, RoundedCornerShape(6.dp)).background(p.surface).padding(10.dp), textStyle = TextStyle(color = p.text, fontSize = 14.sp), cursorBrush = SolidColor(p.accent), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1); if (error != null) { Spacer(Modifier.height(4.dp)); Txt(error, p, 12) } } }
