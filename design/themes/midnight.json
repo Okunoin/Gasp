@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "name": "Midnight",
+  "mode": "dark",
+  "colors": {
+    "sidebar": "#111622",
+    "workspace": "#161C29",
+    "surface": "#202939",
+    "border": "#344055",
+    "accent": "#91B5F4",
+    "onAccent": "#111622",
+    "text": "#E7EDF7",
+    "secondary": "#A5B3C9",
+    "success": "#8CC9AD",
+    "error": "#E6A0A0",
+    "selection": "#293B57"
+  },
+  "typography": {
+    "bodyFamily": "Inter",
+    "monoFamily": "JetBrains Mono",
+    "bodySp": 14,
+    "captionSp": 12,
+    "titleSp": 26
+  },
+  "layout": {
+    "ribbonDp": 44,
+    "sidebarDp": 248,
+    "inspectorDp": 288,
+    "tabHeightDp": 36,
+    "treeRowDp": 30,
+    "cellHeightDp": 32
+  },
+  "radiusDp": {
+    "small": 4,
+    "medium": 6,
+    "large": 8
+  },
+  "spacingDp": [
+    4,
+    8,
+    12,
+    16,
+    24,
+    32
+  ]
+}
