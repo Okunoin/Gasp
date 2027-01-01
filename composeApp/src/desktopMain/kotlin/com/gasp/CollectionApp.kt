@@ -7,6 +7,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -17,10 +18,16 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.gasp.data.*
 import java.nio.file.Path
 import java.util.prefs.Preferences
@@ -36,6 +43,12 @@ private fun parseColumnWidths(value: String): Map<String, Int> = value.split(';'
     field.id to width
 }.toMap()
 
+private fun parseColumnOrder(value: String): List<String> {
+    val allowed = CatalogField.entries.map { it.id }
+    val stored = value.split(',').filter { it in allowed && it != CatalogField.NAME.id }.distinct()
+    return listOf(CatalogField.NAME.id) + stored + allowed.filter { it != CatalogField.NAME.id && it !in stored }
+}
+
 private fun defaultHidden(visible: Set<CatalogField>): Set<String> = CatalogField.entries.filterNot { it in visible }.map { it.id }.toSet()
 private val defaultInspectorHidden = defaultHidden(setOf(CatalogField.NAME, CatalogField.MANUFACTURER, CatalogField.MATERIAL, CatalogField.STATUS, CatalogField.CURRENT_RECORD))
 private val defaultCatalogHidden = defaultHidden(setOf(CatalogField.NAME, CatalogField.MANUFACTURER, CatalogField.MATERIAL))
@@ -44,7 +57,7 @@ private fun readHidden(prefs: Preferences?, key: String, fallback: Set<String>):
 
 data class TableEdit(val razorId: String, val field: CatalogField, val revision: Int, val value: String)
 
-data class CollectionState(val tableEdit: TableEdit? = null, val technicalDirty: Boolean = false, val selectedField: CatalogField? = null, val hiddenColumns: Set<String> = emptySet(), val hiddenOverview: Set<String> = emptySet(), val hiddenInspector: Set<String> = defaultInspectorHidden, val hiddenCatalog: Set<String> = defaultCatalogHidden, val columnWidths: Map<String, Int> = emptyMap(), val fieldLabels: Map<String, String> = emptyMap(), val themeName: String = "Graphite", val items: List<RazorEntity> = emptyList(), val deleted: List<RazorEntity> = emptyList(), val archived: List<RazorEntity> = emptyList(), val materials: List<MaterialEntity> = emptyList(), val selectedId: String? = null, val editRevision: Int? = null, val loading: Boolean = false, val ready: Boolean = false, val saving: Boolean = false, val error: String? = null, val editing: Boolean = false, val name: String = "", val manufacturer: String = "", val model: String = "", val country: String = "", val productionYear: String = "", val currentRecord: String = "", val spineMeasurement: String = "", val bladeWidthRecord: String = "", val acquiredOn: String = "", val tags: String = "", val materialId: String? = null, val newMaterial: String = "", val description: String = "", val search: String = "", val confirmDelete: Boolean = false)
+data class CollectionState(val tableEdit: TableEdit? = null, val pastePreview: PastePreview? = null, val technicalDirty: Boolean = false, val selectedField: CatalogField? = null, val hiddenColumns: Set<String> = emptySet(), val hiddenOverview: Set<String> = emptySet(), val hiddenInspector: Set<String> = defaultInspectorHidden, val hiddenCatalog: Set<String> = defaultCatalogHidden, val columnWidths: Map<String, Int> = emptyMap(), val columnOrder: List<String> = parseColumnOrder(""), val fieldLabels: Map<String, String> = emptyMap(), val themeName: String = "Graphite", val items: List<RazorEntity> = emptyList(), val deleted: List<RazorEntity> = emptyList(), val archived: List<RazorEntity> = emptyList(), val materials: List<MaterialEntity> = emptyList(), val selectedId: String? = null, val editRevision: Int? = null, val loading: Boolean = false, val ready: Boolean = false, val saving: Boolean = false, val error: String? = null, val editing: Boolean = false, val name: String = "", val manufacturer: String = "", val model: String = "", val country: String = "", val productionYear: String = "", val currentRecord: String = "", val spineMeasurement: String = "", val bladeWidthRecord: String = "", val acquiredOn: String = "", val tags: String = "", val materialId: String? = null, val newMaterial: String = "", val description: String = "", val search: String = "", val confirmDelete: Boolean = false)
 
 internal fun CollectionState.fieldVisible(field: CatalogField, area: DisplayArea): Boolean {
     if (field == CatalogField.NAME) return true
@@ -67,7 +80,7 @@ class CollectionModel(
     private var db: CatalogDatabase? = null
     private var repo: CatalogRepository? = null
     private var observer: Job? = null
-    private val mutable = MutableStateFlow(CollectionState(themeName = prefs?.get("theme", "Graphite") ?: "Graphite", hiddenColumns = prefs?.get("hiddenColumns", "")?.split(',')?.filter { it.isNotBlank() }?.toSet() ?: emptySet(), columnWidths = parseColumnWidths(prefs?.get("columnWidths", "").orEmpty()),
+    private val mutable = MutableStateFlow(CollectionState(themeName = prefs?.get("theme", "Graphite") ?: "Graphite", hiddenColumns = prefs?.get("hiddenColumns", "")?.split(',')?.filter { it.isNotBlank() }?.toSet() ?: emptySet(), columnWidths = parseColumnWidths(prefs?.get("columnWidths", "").orEmpty()), columnOrder = parseColumnOrder(prefs?.get("columnOrder", "").orEmpty()),
         hiddenOverview = readHidden(prefs, "hiddenOverview", emptySet()),
         hiddenInspector = readHidden(prefs, "hiddenInspector", defaultInspectorHidden),
         hiddenCatalog = readHidden(prefs, "hiddenCatalog", defaultCatalogHidden)))
@@ -80,7 +93,7 @@ class CollectionModel(
     internal fun openVault(path: Path) {
         while (true) {
             val current = mutable.value
-            if (current.loading || current.saving || current.editing || current.technicalDirty) return
+            if (current.loading || current.saving || current.editing || current.technicalDirty || current.pastePreview != null) return
             if (mutable.compareAndSet(current, current.copy(loading = true, error = null))) break
         }
         scope.launch {
@@ -93,7 +106,7 @@ class CollectionModel(
                 try { prefs?.put("vault", opened.second.toString()) }
                 catch (e: Exception) { opened.first.close(); throw e }
                 observer?.cancelAndJoin(); db?.close(); db = opened.first; repo = CatalogRepository(opened.first)
-                mutable.value = CollectionState(ready = true, themeName = mutable.value.themeName, hiddenColumns = mutable.value.hiddenColumns, columnWidths = mutable.value.columnWidths,
+                mutable.value = CollectionState(ready = true, themeName = mutable.value.themeName, hiddenColumns = mutable.value.hiddenColumns, columnWidths = mutable.value.columnWidths, columnOrder = mutable.value.columnOrder,
                     hiddenOverview = mutable.value.hiddenOverview, hiddenInspector = mutable.value.hiddenInspector, hiddenCatalog = mutable.value.hiddenCatalog)
                 observer = scope.launch { try { combine(repo!!.razors, repo!!.deleted, repo!!.materials, repo!!.archived, repo!!.attributeSettings) { items, deleted, materials, archived, settings -> Triple(items, deleted, materials) to (archived to settings) }.collect { (entries, extras) -> mutable.update { it.copy(items = entries.first, deleted = entries.second, materials = entries.third, archived = extras.first, fieldLabels = extras.second.associate { setting -> setting.fieldId to setting.label }) } } } catch (e: CancellationException) { throw e } catch (e: Exception) { mutable.update { it.copy(error = "Не удалось загрузить коллекцию: ${e.message}") } } }
             } catch (e: Exception) { mutable.update { it.copy(loading = false, error = "Не удалось открыть хранилище: ${e.message}") } }
@@ -110,7 +123,7 @@ class CollectionModel(
     fun toggleColumn(field: CatalogField) {
         if (field == CatalogField.NAME) return
         val next = state.value.hiddenColumns.toMutableSet().apply { if (!add(field.id)) remove(field.id) }.toSet()
-        try { prefs?.put("hiddenColumns", next.sorted().joinToString(",")); mutable.update { it.copy(hiddenColumns = next) } }
+        try { prefs?.put("hiddenColumns", next.sorted().joinToString(",")); mutable.update { it.copy(hiddenColumns = next, selectedField = if (it.selectedField == field && field.id in next) null else it.selectedField) } }
         catch (e: Exception) { mutable.update { it.copy(error = "Не удалось сохранить настройки столбцов: ${e.message}") } }
     }
     fun toggleFieldVisibility(area: DisplayArea, field: CatalogField) {
@@ -139,6 +152,19 @@ class CollectionModel(
             } }
         } catch (e: Exception) { mutable.update { it.copy(error = "Не удалось сохранить видимость поля: ${e.message}") } }
     }
+    fun moveColumn(field: CatalogField, delta: Int) {
+        if (field == CatalogField.NAME || delta !in listOf(-1, 1)) return
+        val next = parseColumnOrder(state.value.columnOrder.joinToString(",")).toMutableList()
+        val index = next.indexOf(field.id)
+        val target = index + delta
+        if (index < 1 || target < 1 || target >= next.size) return
+        next[index] = next[target]
+        next[target] = field.id
+        try {
+            prefs?.put("columnOrder", next.joinToString(","))
+            mutable.update { it.copy(columnOrder = next.toList()) }
+        } catch (e: Exception) { mutable.update { it.copy(error = "Не удалось сохранить порядок столбцов: ${e.message}") } }
+    }
     fun adjustColumnWidth(field: CatalogField, delta: Int) {
         val next = state.value.columnWidths.toMutableMap()
         next[field.id] = ((next[field.id] ?: 180) + delta).coerceIn(100, 400)
@@ -151,18 +177,26 @@ class CollectionModel(
         if (!field.editable) return
         mutable.update { current ->
             val item = current.items.find { it.id == id }
-            if (current.saving || current.tableEdit != null || item == null) current
+            if (current.saving || current.tableEdit != null || current.pastePreview != null || item == null) current
             else current.copy(selectedId = id, selectedField = field, tableEdit = TableEdit(id, field, item.revision, item.fieldValue(field)), error = null)
         }
     }
     fun selectTableCell(id: String, field: CatalogField) {
-        if (state.value.saving || state.value.tableEdit != null) return
+        if (state.value.saving || state.value.tableEdit != null || state.value.pastePreview != null) return
         mutable.update { it.copy(selectedId = id, selectedField = field, error = null) }
     }
-    fun pasteTableCell(id: String, field: CatalogField, text: String) {
-        if (!field.editable) return
+    fun pasteTableCell(id: String, field: CatalogField, text: String, visibleRows: List<RazorEntity>? = null, visibleColumns: List<CatalogField>? = null) {
+        if (!field.editable || state.value.saving || state.value.tableEdit != null || state.value.pastePreview != null) return
         if ('\n' in text || '\r' in text || '\t' in text) {
-            mutable.update { it.copy(error = "Вставка диапазона пока не поддерживается; вставьте одно значение") }
+            if (visibleRows == null || visibleColumns == null) {
+                mutable.update { it.copy(error = "Не удалось определить видимый диапазон таблицы") }
+                return
+            }
+            try {
+                val current = state.value
+                val preview = preparePaste(visibleRows, visibleColumns, CellAddress(id, field), text, current.materials, current.fieldLabels)
+                mutable.update { if (it.saving || it.tableEdit != null || it.pastePreview != null) it else it.copy(selectedId = id, selectedField = field, pastePreview = preview, error = null) }
+            } catch (e: IllegalArgumentException) { mutable.update { it.copy(error = e.message ?: "Не удалось подготовить вставку") } }
             return
         }
         val value = if (field.type == FieldType.Material) {
@@ -178,19 +212,48 @@ class CollectionModel(
         } else text
         mutable.update { current ->
             val item = current.items.find { it.id == id }
-            if (current.saving || current.tableEdit != null || item == null) current
+            if (current.saving || current.tableEdit != null || current.pastePreview != null || item == null) current
             else current.copy(selectedId = id, selectedField = field, tableEdit = TableEdit(id, field, item.revision, value), error = null)
         }
     }
+    fun cancelPaste() { if (!state.value.saving) mutable.update { it.copy(pastePreview = null, error = null) } }
+    fun confirmPaste() {
+        val s = beginWrite { it.pastePreview != null && it.pastePreview.errors.isEmpty() && it.pastePreview.rows.isNotEmpty() } ?: return
+        val preview = s.pastePreview ?: return
+        scope.launch { try {
+            requireNotNull(repo).applyRange(preview)
+            mutable.update { it.copy(saving = false, pastePreview = null, error = null) }
+        } catch (e: Exception) { mutable.update { it.copy(saving = false, error = e.message ?: "Ошибка вставки диапазона") } } }
+    }
     fun tableValue(value: String) { mutable.update { current -> current.copy(tableEdit = current.tableEdit?.copy(value = value), error = null) } }
     fun cancelTableEdit() { if (!state.value.saving) mutable.update { it.copy(tableEdit = null, error = null) } }
-    fun saveTableCell() {
+    fun saveTableCell(next: CellAddress? = null) {
         val s = beginWrite { it.tableEdit != null } ?: return
         val edit = s.tableEdit ?: return
-        scope.launch { try {
-            requireNotNull(repo).updateField(edit.razorId, edit.field, edit.value, edit.revision)
-            mutable.update { it.copy(saving = false, tableEdit = null) }
-        } catch (e: Exception) { mutable.update { it.copy(saving = false, error = e.message ?: "Ошибка сохранения ячейки") } } }
+        scope.launch {
+            val repository = requireNotNull(repo)
+            try {
+                repository.updateField(edit.razorId, edit.field, edit.value, edit.revision)
+            } catch (e: Exception) {
+                mutable.update { it.copy(saving = false, error = e.message ?: "Ошибка сохранения ячейки") }
+                return@launch
+            }
+            // The write has committed; a later read failure must not be reported as a failed save.
+            val nextResult = try { Result.success(next?.let { repository.findActive(it.razorId) }) }
+                catch (e: Exception) { Result.failure(e) }
+            val nextItem = nextResult.getOrNull()
+            mutable.update { current ->
+                val nextEdit = if (next != null && nextItem != null && next.field.editable) TableEdit(nextItem.id, next.field, nextItem.revision, nextItem.fieldValue(next.field)) else null
+                current.copy(saving = false, tableEdit = nextEdit,
+                    selectedId = nextEdit?.razorId ?: edit.razorId,
+                    selectedField = nextEdit?.field ?: edit.field,
+                    error = when {
+                        nextResult.isFailure -> "Изменение сохранено, но не удалось открыть следующую карточку"
+                        next != null && nextItem == null -> "Изменение сохранено, но следующая карточка больше недоступна"
+                        else -> null
+                    })
+            }
+        }
     }
     fun renameField(field: CatalogField, label: String, onSuccess: () -> Unit) {
         beginWrite() ?: return
@@ -278,6 +341,8 @@ fun CollectionApp(model: CollectionModel) {
     val theme = Theme.entries.firstOrNull { it.label == s.themeName } ?: Theme.Graphite
     var gallery by remember { mutableStateOf(true) }
     var technical by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var settingsFocused by remember { mutableStateOf(false) }
     var materialFilter by remember { mutableStateOf<MaterialFilter>(MaterialFilter.All) }
     var sort by remember { mutableStateOf(CatalogSort.NameAscending) }
     var filterExpanded by remember { mutableStateOf(false) }
@@ -297,7 +362,7 @@ fun CollectionApp(model: CollectionModel) {
         if (event.type != KeyEventType.KeyDown) false else when {
             (event.isCtrlPressed || event.isMetaPressed) && event.key == Key.N && !technical && s.ready && !s.editing && !s.saving && s.selectedId == null -> { model.create(); true }
             (event.isCtrlPressed || event.isMetaPressed) && event.key == Key.S && s.editing && !s.saving -> { model.save(); true }
-            event.key == Key.Escape && s.tableEdit != null -> false
+            event.key == Key.Escape && (s.tableEdit != null || s.pastePreview != null) -> false
             event.key == Key.Escape && s.confirmDelete -> { model.confirmDelete(false); true }
             event.key == Key.Escape && s.editing && !s.saving -> { model.cancel(); true }
             event.key == Key.F2 && !technical && s.ready && !s.editing && !s.saving && current != null -> { model.edit(); true }
@@ -308,17 +373,28 @@ fun CollectionApp(model: CollectionModel) {
         val inspector = maxWidth >= 1000.dp
         val sidebar = maxWidth >= 700.dp
         Row(Modifier.fillMaxSize()) {
-            if (sidebar) Column(Modifier.width(200.dp).fillMaxHeight().background(p.sidebar).padding(16.dp)) {
-                Txt("GASP", p, 20); Spacer(Modifier.height(28.dp))
-                Btn("Коллекция", p, !s.editing && !s.saving && s.tableEdit == null && !s.technicalDirty) { technical = false; model.select(null) }
-                Btn("Технические данные", p, !s.editing && !s.saving && s.tableEdit == null) { technical = true }
-                Spacer(Modifier.height(16.dp)); Btn("Хранилище…", p, !s.loading && !s.saving && !s.editing && !s.technicalDirty) { model.chooseVault() }
-                Spacer(Modifier.height(24.dp)); Txt("Тема", p)
-                Theme.entries.forEach { t -> Btn((if (t == theme) "✓ " else "") + t.label, p) { model.chooseTheme(t.label) } }
+            if (sidebar) Column(Modifier.width(220.dp).fillMaxHeight().background(p.sidebar).padding(16.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Txt("GASP", p, 20)
+                    Box(Modifier.semantics { contentDescription = "Настройки" }.border(if (settingsFocused) 2.dp else 1.dp, if (settingsFocused) p.accent else p.border, RoundedCornerShape(6.dp)).onFocusChanged { settingsFocused = it.isFocused }.clickable(role = Role.Button) { settingsOpen = true }.padding(horizontal = 10.dp, vertical = 4.dp)) { Txt("⚙", p, 18) }
+                }
+                Spacer(Modifier.height(24.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
+                Spacer(Modifier.height(16.dp))
+                NavigationItem("Коллекция", !technical, p, !s.editing && !s.saving && s.tableEdit == null && s.pastePreview == null && !s.technicalDirty) { technical = false; model.select(null) }
+                if (!technical && current != null) {
+                    BasicText(current.name, maxLines = 1, style = TextStyle(color = p.secondary, fontSize = 12.sp), modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 8.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                NavigationItem("Технические данные", technical, p, !s.editing && !s.saving && s.tableEdit == null && s.pastePreview == null) { technical = true }
+                Spacer(Modifier.height(16.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
+                Spacer(Modifier.height(12.dp))
+                NavigationItem("Хранилище…", false, p, !s.loading && !s.saving && !s.editing && !s.technicalDirty) { model.chooseVault() }
             }
-            if (technical) TechnicalData(s, model, p, Modifier.weight(1f)) { technical = false }
+            if (technical) TechnicalData(s, model, p, Modifier.weight(1f), showSettings = !sidebar, openSettings = { settingsOpen = true }) { technical = false }
             else Column(Modifier.weight(1f).fillMaxHeight().padding(24.dp).verticalScroll(rememberScrollState())) {
-                if (!sidebar) Row { Btn("Коллекция", p, !s.editing && !s.saving) { model.select(null) }; Spacer(Modifier.width(8.dp)); Btn("Техданные", p, !s.editing && !s.saving) { technical = true }; Spacer(Modifier.width(8.dp)); Btn("Хранилище…", p, !s.editing && !s.saving && !s.loading) { model.chooseVault() } }
+                if (!sidebar) Row(Modifier.horizontalScroll(rememberScrollState())) { Btn("Коллекция", p, !s.editing && !s.saving) { model.select(null) }; Spacer(Modifier.width(8.dp)); Btn("Техданные", p, !s.editing && !s.saving) { technical = true }; Spacer(Modifier.width(8.dp)); Btn("Хранилище…", p, !s.editing && !s.saving && !s.loading) { model.chooseVault() }; Spacer(Modifier.width(8.dp)); Btn("⚙ Настройки", p) { settingsOpen = true } }
                 Txt(if (s.editing) if (s.selectedId == null) "Новая карточка" else "Изменить карточку" else current?.name ?: "Коллекция", p, 26)
                 Spacer(Modifier.height(16.dp))
                 if (s.loading) Txt("Открываем хранилище…", p)
@@ -344,10 +420,17 @@ fun CollectionApp(model: CollectionModel) {
                     Field(s.fieldLabel(CatalogField.DESCRIPTION), s.description, p, multiline = true, enabled = !s.saving) { model.field(description = it) }
                     Row { Btn(if (s.saving) "Сохранение…" else "Сохранить", p, !s.saving) { model.save() }; Spacer(Modifier.width(8.dp)); Btn("Отмена", p, !s.saving) { model.cancel() } }
                 } else if (s.ready && current != null) {
-                    CatalogField.entries.filter { it != CatalogField.NAME && s.fieldVisible(it, DisplayArea.Overview) }.forEach { field ->
-                        Txt("${s.displayLabel(field)}: ${current.displayValue(field, materialNames)}", p)
-                        Spacer(Modifier.height(8.dp))
+                    Box(Modifier.fillMaxWidth().height(120.dp).background(p.surface, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                        BasicText("Фотография не добавлена", style = TextStyle(color = p.secondary, fontSize = 14.sp))
                     }
+                    Spacer(Modifier.height(20.dp))
+                    Txt("Основные атрибуты", p, 18)
+                    Spacer(Modifier.height(8.dp))
+                    CatalogField.entries.filter { it != CatalogField.NAME && s.fieldVisible(it, DisplayArea.Overview) }.forEach { field ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 7.dp)) { AttributeText(s.displayLabel(field), current.displayValue(field, materialNames), p) }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
+                    }
+                    Spacer(Modifier.height(12.dp))
                     Row { Btn("Изменить", p, !s.saving) { model.edit() }; Spacer(Modifier.width(8.dp)); Btn("Удалить", p, !s.saving) { model.confirmDelete(true) } }
                     Btn("Показать в техданных", p, !s.saving) { model.selectTableCell(current.id, CatalogField.NAME); technical = true }
                     Btn("В архив", p, !s.saving) { model.setArchived(current.id, true) }
@@ -406,20 +489,52 @@ fun CollectionApp(model: CollectionModel) {
                     if (s.deleted.isNotEmpty()) { Spacer(Modifier.height(24.dp)); Txt("Удалённые карточки", p, 16); s.deleted.forEach { item -> Btn("Восстановить: ${item.name}", p, !s.saving) { model.restore(item.id) } } }
                 }
             }
-            if (inspector) Column(Modifier.width(260.dp).fillMaxHeight().background(p.surface).padding(16.dp)) {
+            if (inspector && !technical) Column(Modifier.width(260.dp).fillMaxHeight().background(p.sidebar).padding(16.dp)) {
                 Txt("Инспектор", p, 16); Spacer(Modifier.height(16.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(p.border)); Spacer(Modifier.height(16.dp))
                 if (current == null) Txt("Нет выбранной карточки", p) else {
                     Txt(current.name, p); Spacer(Modifier.height(8.dp))
                     CatalogField.entries.filter { it != CatalogField.NAME && s.fieldVisible(it, DisplayArea.Inspector) }.forEach { field ->
                         Txt("${s.displayLabel(field)}: ${current.displayValue(field, materialNames)}", p)
+                        Spacer(Modifier.height(8.dp))
                     }
                 }
+            }
+        }
+    }
+    if (settingsOpen) {
+        Dialog(onDismissRequest = { settingsOpen = false }) {
+            Column(Modifier.widthIn(min = 280.dp, max = 420.dp).background(p.workspace, RoundedCornerShape(8.dp)).border(1.dp, p.border, RoundedCornerShape(8.dp)).padding(20.dp)) {
+                Txt("Настройки", p, 20)
+                Spacer(Modifier.height(16.dp))
+                Txt("Оформление", p, 16)
+                Spacer(Modifier.height(8.dp))
+                Theme.entries.forEach { t -> Btn((if (t == theme) "✓ " else "") + t.label, p) { model.chooseTheme(t.label) } }
+                Spacer(Modifier.height(12.dp))
+                Btn("Закрыть настройки", p) { settingsOpen = false }
             }
         }
     }
 }
 
 @Composable internal fun Txt(value: String, p: Palette, size: Int = 14) { BasicText(value, style = TextStyle(color = p.text, fontSize = size.sp)) }
+@Composable private fun AttributeText(label: String, value: String, p: Palette) {
+    BasicText(buildAnnotatedString {
+        withStyle(SpanStyle(color = p.secondary)) { append("$label: ") }
+        withStyle(SpanStyle(color = p.text)) { append(value) }
+    }, style = TextStyle(fontSize = 14.sp))
+}
+@Composable private fun NavigationItem(value: String, selected: Boolean, p: Palette, enabled: Boolean, click: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)
+        .background(if (selected) p.selection else p.sidebar, RoundedCornerShape(6.dp))
+        .border(if (focused) 2.dp else 1.dp, if (focused) p.accent else if (selected) p.selection else p.sidebar, RoundedCornerShape(6.dp))
+        .onFocusChanged { focused = it.isFocused }
+        .clickable(enabled = enabled, role = Role.Button, onClick = click)
+        .padding(horizontal = 12.dp, vertical = 9.dp)) {
+        BasicText(value, style = TextStyle(color = if (!enabled) p.secondary else if (selected) p.accent else p.text, fontSize = 14.sp))
+    }
+}
 @Composable internal fun Btn(value: String, p: Palette, enabled: Boolean = true, click: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Box(Modifier.padding(vertical = 3.dp).border(if (focused) 2.dp else 1.dp, if (focused) p.accent else p.border, RoundedCornerShape(6.dp)).background(p.surface, RoundedCornerShape(6.dp)).onFocusChanged { focused = it.isFocused }.clickable(enabled = enabled, onClick = click).padding(horizontal = 12.dp, vertical = 8.dp)) { Txt(value, p) }

@@ -13,6 +13,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeParseException
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -25,34 +26,57 @@ class CatalogRepository(private val db: CatalogDatabase) {
     val attributeSettings = db.catalogDao().observeAttributeSettings()
     val deleted = db.catalogDao().observeDeleted()
     val archived = db.catalogDao().observeArchived()
-    suspend fun save(id: String?, name: String, manufacturer: String, materialId: String?, description: String, expectedRevision: Int? = null, model: String = "", country: String = "", productionYear: String = "", currentRecord: String = "", spineMeasurement: String = "", bladeWidthRecord: String = "", acquiredOn: String = "", tags: String = "") = withContext(Dispatchers.IO) {
-        val cleaned = name.trim()
-        require(cleaned.isNotEmpty()) { "Введите название карточки" }
-        val spine = parseMeasurement(spineMeasurement, "Обух")
-        val blade = parseMeasurement(bladeWidthRecord, "Ширина полотна")
-        val date = parseDate(acquiredOn)
-        val tagValues = tags.split(',').map(String::trim).filter(String::isNotEmpty).distinct()
-        val tagsJson = Json.encodeToString(tagValues)
+    suspend fun save(id: String?, name: String, manufacturer: String, materialId: String?, description: String, expectedRevision: Int? = null, model: String = "", country: String = "", productionYear: String = "", currentRecord: String = "", spineMeasurement: String = "", bladeWidthRecord: String = "", acquiredOn: String = "", tags: String = ""): String = saveDraft(
+        id, RazorDraft(name, manufacturer, model, country, productionYear, materialId, spineMeasurement, bladeWidthRecord, acquiredOn, currentRecord, description, tags), expectedRevision,
+    )
+
+    suspend fun findActive(id: String): RazorEntity? = withContext(Dispatchers.IO) {
+        db.catalogDao().find(id)?.takeIf { it.deletedAt == null && it.archivedAt == null }
+    }
+
+    suspend fun saveDraft(id: String?, draft: RazorDraft, expectedRevision: Int? = null): String = withContext(Dispatchers.IO) {
         db.useWriterConnection { connection -> connection.immediateTransaction {
-            val dao = db.catalogDao()
-            val before = id?.let { dao.find(it) ?: error("Карточка не найдена") }
-            require(before == null || expectedRevision == before.revision) { "Карточка изменилась. Отмените редактирование и откройте её заново" }
-            require(before?.deletedAt == null) { "Карточка находится в корзине" }
-            require(before?.archivedAt == null) { "Карточка находится в архиве" }
-            require(materialId == null || dao.findMaterial(materialId) != null) { "Материал не найден" }
-            val now = Instant.now().toString()
-            val current = RazorEntity(before?.id ?: UUID.randomUUID().toString(), cleaned, manufacturer.trim().ifEmpty { null }, materialId, description.takeUnless { it.isBlank() }, before?.createdAt ?: now, now, (before?.revision ?: 0) + 1, model = model.trim().ifEmpty { null }, country = country.trim().ifEmpty { null }, productionYear = productionYear.trim().ifEmpty { null }, currentRecord = currentRecord.takeUnless { it.isBlank() }, status = before?.status ?: "in_collection", spineMeasurement = spine, bladeWidthRecord = blade, acquiredOn = date, tagsJson = tagsJson)
-            if (before != null && current.copy(updatedAt = before.updatedAt, revision = before.revision) == before) return@immediateTransaction before.id
-            if (before == null) dao.insert(current) else dao.update(current)
-            dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), current.id, if (before == null) "created" else "updated", if (before != null) snapshot(before) else null, snapshot(current), now))
-            current.id
+            writeDraft(db.catalogDao(), id, draft, expectedRevision)
         } }
     }
-    suspend fun saveDraft(id: String?, draft: RazorDraft, expectedRevision: Int? = null): String = save(
-        id, draft.name, draft.manufacturer, draft.materialId, draft.description, expectedRevision,
-        draft.model, draft.country, draft.productionYear, draft.currentRecord, draft.spineMeasurement,
-        draft.bladeWidthRecord, draft.acquiredOn, draft.tags,
-    )
+
+    private suspend fun writeDraft(dao: CatalogDao, id: String?, draft: RazorDraft, expectedRevision: Int?): String {
+        val cleaned = draft.name.trim()
+        require(cleaned.isNotEmpty()) { "Введите название карточки" }
+        val spine = parseMeasurement(draft.spineMeasurement, "Обух")
+        val blade = parseMeasurement(draft.bladeWidthRecord, "Ширина полотна")
+        val date = parseDate(draft.acquiredOn)
+        val tagValues = draft.tags.split(',').map(String::trim).filter(String::isNotEmpty).distinct()
+        val tagsJson = Json.encodeToString(tagValues)
+        val before = id?.let { dao.find(it) ?: error("Карточка не найдена") }
+        require(before == null || expectedRevision == before.revision) { "Карточка изменилась. Обновите данные и повторите" }
+        require(before?.deletedAt == null) { "Карточка находится в корзине" }
+        require(before?.archivedAt == null) { "Карточка находится в архиве" }
+        require(draft.materialId == null || dao.findMaterial(draft.materialId) != null) { "Материал не найден" }
+        val now = Instant.now().toString()
+        val current = RazorEntity(before?.id ?: UUID.randomUUID().toString(), cleaned, draft.manufacturer.trim().ifEmpty { null }, draft.materialId,
+            draft.description.takeUnless { it.isBlank() }, before?.createdAt ?: now, now, (before?.revision ?: 0) + 1,
+            model = draft.model.trim().ifEmpty { null }, country = draft.country.trim().ifEmpty { null }, productionYear = draft.productionYear.trim().ifEmpty { null },
+            currentRecord = draft.currentRecord.takeUnless { it.isBlank() }, status = before?.status ?: "in_collection", spineMeasurement = spine,
+            bladeWidthRecord = blade, acquiredOn = date, tagsJson = tagsJson)
+        if (before != null && current.copy(updatedAt = before.updatedAt, revision = before.revision) == before) return before.id
+        if (before == null) dao.insert(current) else dao.update(current)
+        dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), current.id, if (before == null) "created" else "updated", if (before != null) snapshot(before) else null, snapshot(current), now))
+        return current.id
+    }
+
+    internal suspend fun applyRange(preview: PastePreview) = withContext(Dispatchers.IO) {
+        require(preview.errors.isEmpty() && preview.rows.isNotEmpty()) { "Исправьте ошибки перед вставкой" }
+        require(preview.rows.map { it.id }.distinct().size == preview.rows.size) { "Повторяющаяся строка" }
+        db.useWriterConnection { connection -> connection.immediateTransaction {
+            val dao = db.catalogDao()
+            for (row in preview.rows) {
+                try { writeDraft(dao, row.id, row.draft, row.revision) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { throw IllegalArgumentException("Строка ${row.rowNumber}: ${e.message ?: "ошибка сохранения"}", e) }
+            }
+        } }
+    }
 
     suspend fun updateField(id: String, field: CatalogField, value: String, expectedRevision: Int) {
         require(field.editable) { "Поле доступно только для чтения" }
@@ -133,7 +157,7 @@ class CatalogRepository(private val db: CatalogDatabase) {
     }
 }
 
-private fun parseMeasurement(input: String, label: String): String? {
+internal fun parseMeasurement(input: String, label: String): String? {
     val text = input.trim().replace(',', '.')
     if (text.isEmpty()) return null
     require(text.matches(Regex("[0-9]+([.][0-9]+)?"))) { "$label: введите положительное число в мм" }
@@ -142,7 +166,7 @@ private fun parseMeasurement(input: String, label: String): String? {
     return value.stripTrailingZeros().toPlainString()
 }
 
-private fun parseDate(input: String): String? {
+internal fun parseDate(input: String): String? {
     val text = input.trim()
     if (text.isEmpty()) return null
     require(text.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))) { "Дата приобретения: используйте формат ГГГГ-ММ-ДД" }

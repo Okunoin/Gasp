@@ -4,6 +4,9 @@ import java.nio.file.Files
 import java.util.prefs.AbstractPreferences
 import com.gasp.data.CatalogField
 import com.gasp.data.DisplayArea
+import com.gasp.data.CellAddress
+import com.gasp.data.CatalogRepository
+import com.gasp.data.openCatalog
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -25,6 +28,30 @@ private class MemoryPreferences : AbstractPreferences(null, "") {
 }
 
 class CollectionModelTest {
+    @Test fun savedCellIsNotReportedAsFailedIfNextRowDisappears() = runBlocking {
+        val path = Files.createTempDirectory("gasp-next-missing-")
+        val model = CollectionModel(persistSettings = false)
+        try {
+            model.openVault(path)
+            withTimeout(10_000) { model.state.first { it.ready && !it.loading } }
+            model.create(); model.field(name = "First"); model.save()
+            withTimeout(10_000) { model.state.first { !it.editing && it.items.size == 1 } }
+            model.create(); model.field(name = "Second"); model.save()
+            val created = withTimeout(10_000) { model.state.first { !it.editing && it.items.size == 2 } }
+            val first = created.items.first { it.name == "First" }
+            val second = created.items.first { it.name == "Second" }
+            model.openTableCell(first.id, CatalogField.NAME)
+            model.tableValue("Changed")
+            val other = openCatalog(path.resolve("gasp.db"))
+            try { CatalogRepository(other).delete(second.id) } finally { other.close() }
+            model.saveTableCell(CellAddress(second.id, CatalogField.NAME))
+            val done = withTimeout(10_000) { model.state.first { !it.saving && it.error?.contains("Изменение сохранено") == true } }
+            assertTrue(done.tableEdit == null)
+            val verify = openCatalog(path.resolve("gasp.db"))
+            try { assertEquals("Changed", verify.catalogDao().find(first.id)?.name) } finally { verify.close() }
+        } finally { model.close() }
+    }
+
     @Test fun pastePreviewsOneCellAndRejectsRanges() = runBlocking {
         val model = CollectionModel(persistSettings = false)
         try {
@@ -40,7 +67,7 @@ class CollectionModelTest {
             withTimeout(10_000) { model.state.first { it.tableEdit == null && it.items.singleOrNull()?.manufacturer == "Maker" } }
             model.pasteTableCell(id, CatalogField.MODEL, "two\tvalues")
             assertTrue(model.state.value.tableEdit == null)
-            assertTrue(model.state.value.error.orEmpty().contains("диапазона"))
+            assertTrue(model.state.value.error.orEmpty().contains("диапазон"))
             model.pasteTableCell(id, CatalogField.STATUS, "other")
             assertTrue(model.state.value.tableEdit == null)
             assertEquals(null, model.state.value.items.single().model)
@@ -65,12 +92,16 @@ class CollectionModelTest {
         first.toggleColumn(CatalogField.NAME)
         first.toggleColumn(CatalogField.COUNTRY)
         first.adjustColumnWidth(CatalogField.MODEL, 20)
+        first.moveColumn(CatalogField.COUNTRY, -1)
+        first.moveColumn(CatalogField.NAME, 1)
+        assertEquals(CatalogField.NAME.id, first.state.value.columnOrder.first())
+        assertTrue(first.state.value.columnOrder.indexOf(CatalogField.COUNTRY.id) < first.state.value.columnOrder.indexOf(CatalogField.MODEL.id))
         first.toggleFieldVisibility(DisplayArea.Overview, CatalogField.MODEL)
         first.toggleFieldVisibility(DisplayArea.Inspector, CatalogField.NAME)
         assertTrue(CatalogField.NAME.id !in first.state.value.hiddenColumns)
         first.close()
         val second = CollectionModel(prefs = preferences)
-        try { assertEquals("Midnight", second.state.value.themeName); assertTrue(CatalogField.COUNTRY.id in second.state.value.hiddenColumns); assertEquals(200, second.state.value.columnWidths[CatalogField.MODEL.id]); assertTrue(!second.state.value.fieldVisible(CatalogField.MODEL, DisplayArea.Overview)); assertTrue(second.state.value.fieldVisible(CatalogField.NAME, DisplayArea.Inspector)) } finally { second.close() }
+        try { assertEquals("Midnight", second.state.value.themeName); assertTrue(CatalogField.COUNTRY.id in second.state.value.hiddenColumns); assertEquals(200, second.state.value.columnWidths[CatalogField.MODEL.id]); assertTrue(second.state.value.columnOrder.indexOf(CatalogField.COUNTRY.id) < second.state.value.columnOrder.indexOf(CatalogField.MODEL.id)); assertTrue(!second.state.value.fieldVisible(CatalogField.MODEL, DisplayArea.Overview)); assertTrue(second.state.value.fieldVisible(CatalogField.NAME, DisplayArea.Inspector)) } finally { second.close() }
     }
 
     @Test fun createsEditsAndRestoresCard() = runBlocking {

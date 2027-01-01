@@ -81,3 +81,25 @@ fun RazorEntity.displayValue(field: CatalogField, materialNames: Map<String, Str
         else -> raw.ifEmpty { "—" }
     }
 }
+
+data class CellAddress(val razorId: String, val field: CatalogField)
+
+/** Traverse the currently visible rows in display order, skipping read-only columns. */
+fun adjacentEditableCell(rows: List<String>, columns: List<CatalogField>, current: CellAddress, backwards: Boolean = false): CellAddress? {
+    val editable = columns.filter { it.editable }.distinct()
+    val rowIndex = rows.indexOf(current.razorId)
+    val columnIndex = editable.indexOf(current.field)
+    if (rowIndex < 0 || columnIndex < 0 || editable.isEmpty()) return null
+    val offset = if (backwards) -1 else 1
+    val nextIndex = rowIndex * editable.size + columnIndex + offset
+    if (nextIndex < 0 || nextIndex >= rows.size * editable.size) return null
+    return CellAddress(rows[nextIndex / editable.size], editable[nextIndex % editable.size])
+}
+
+fun tableColumnLabel(index: Int): String {
+    require(index >= 0)
+    var value = index + 1
+    var result = ""
+    while (value > 0) { value--; result = ('A' + value % 26) + result; value /= 26 }
+    return result
+}
