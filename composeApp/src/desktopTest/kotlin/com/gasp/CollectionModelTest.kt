@@ -2,6 +2,8 @@ package com.gasp
 
 import java.nio.file.Files
 import java.util.prefs.AbstractPreferences
+import com.gasp.data.CatalogField
+import com.gasp.data.DisplayArea
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -23,13 +25,52 @@ private class MemoryPreferences : AbstractPreferences(null, "") {
 }
 
 class CollectionModelTest {
+    @Test fun pastePreviewsOneCellAndRejectsRanges() = runBlocking {
+        val model = CollectionModel(persistSettings = false)
+        try {
+            model.openVault(Files.createTempDirectory("gasp-paste-"))
+            withTimeout(10_000) { model.state.first { it.ready && !it.loading } }
+            model.create(); model.field(name = "Card"); model.save()
+            val created = withTimeout(10_000) { model.state.first { !it.editing && it.items.size == 1 } }
+            val id = created.items.single().id
+            model.pasteTableCell(id, CatalogField.MANUFACTURER, "Maker")
+            assertEquals("Maker", model.state.value.tableEdit?.value)
+            assertEquals(null, model.state.value.items.single().manufacturer)
+            model.saveTableCell()
+            withTimeout(10_000) { model.state.first { it.tableEdit == null && it.items.singleOrNull()?.manufacturer == "Maker" } }
+            model.pasteTableCell(id, CatalogField.MODEL, "two\tvalues")
+            assertTrue(model.state.value.tableEdit == null)
+            assertTrue(model.state.value.error.orEmpty().contains("диапазона"))
+            model.pasteTableCell(id, CatalogField.STATUS, "other")
+            assertTrue(model.state.value.tableEdit == null)
+            assertEquals(null, model.state.value.items.single().model)
+            model.createMaterial("Steel", "") { }
+            val withMaterial = withTimeout(10_000) { model.state.first { !it.saving && it.materials.size == 1 } }
+            val materialId = withMaterial.materials.single().id
+            model.pasteTableCell(id, CatalogField.MATERIAL, "steel")
+            assertEquals(materialId, model.state.value.tableEdit?.value)
+            model.saveTableCell()
+            withTimeout(10_000) { model.state.first { it.tableEdit == null && it.items.singleOrNull()?.materialId == materialId } }
+            model.pasteTableCell(id, CatalogField.MATERIAL, "unknown")
+            assertTrue(model.state.value.tableEdit == null)
+            assertTrue(model.state.value.error.orEmpty().contains("не найден"))
+            assertEquals(materialId, model.state.value.items.single().materialId)
+        } finally { model.close() }
+    }
+
     @Test fun chosenThemeIsRestoredWhenModelIsRecreated() {
         val preferences = MemoryPreferences()
         val first = CollectionModel(prefs = preferences)
         first.chooseTheme("Midnight")
+        first.toggleColumn(CatalogField.NAME)
+        first.toggleColumn(CatalogField.COUNTRY)
+        first.adjustColumnWidth(CatalogField.MODEL, 20)
+        first.toggleFieldVisibility(DisplayArea.Overview, CatalogField.MODEL)
+        first.toggleFieldVisibility(DisplayArea.Inspector, CatalogField.NAME)
+        assertTrue(CatalogField.NAME.id !in first.state.value.hiddenColumns)
         first.close()
         val second = CollectionModel(prefs = preferences)
-        try { assertEquals("Midnight", second.state.value.themeName) } finally { second.close() }
+        try { assertEquals("Midnight", second.state.value.themeName); assertTrue(CatalogField.COUNTRY.id in second.state.value.hiddenColumns); assertEquals(200, second.state.value.columnWidths[CatalogField.MODEL.id]); assertTrue(!second.state.value.fieldVisible(CatalogField.MODEL, DisplayArea.Overview)); assertTrue(second.state.value.fieldVisible(CatalogField.NAME, DisplayArea.Inspector)) } finally { second.close() }
     }
 
     @Test fun createsEditsAndRestoresCard() = runBlocking {
@@ -52,7 +93,9 @@ class CollectionModelTest {
             assertTrue(invalid.items.isEmpty())
             model.field(spineMeasurement = "2,5", acquiredOn = "2024-02-29")
             model.save()
+            model.save()
             val created = withTimeout(10_000) { model.state.first { !it.editing && it.items.size == 1 && it.selectedId != null } }
+            assertEquals(1, created.items.size)
             assertEquals("Model", created.items.single().model)
             assertEquals("2.5", created.items.single().spineMeasurement)
             assertEquals("2024-02-29", created.items.single().acquiredOn)

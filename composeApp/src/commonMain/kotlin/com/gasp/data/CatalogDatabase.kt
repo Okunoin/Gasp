@@ -3,8 +3,11 @@ package com.gasp.data
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
+@Entity(tableName = "attribute_settings")
+data class AttributeSettingEntity(@PrimaryKey val fieldId: String, val label: String)
+
 @Entity(tableName = "materials")
-data class MaterialEntity(@PrimaryKey val id: String, val label: String)
+data class MaterialEntity(@PrimaryKey val id: String, val label: String, val description: String? = null)
 
 @Entity(tableName = "razors", indices = [Index("materialId")], foreignKeys = [ForeignKey(entity = MaterialEntity::class, parentColumns = ["id"], childColumns = ["materialId"])])
 data class RazorEntity(
@@ -25,6 +28,8 @@ data class RazorEntity(
     val spineMeasurement: String? = null,
     val bladeWidthRecord: String? = null,
     val acquiredOn: String? = null,
+    val archivedAt: String? = null,
+    @ColumnInfo(defaultValue = "'[]'") val tagsJson: String = "[]",
 )
 
 @Entity(tableName = "history", indices = [Index("razorId")], foreignKeys = [ForeignKey(entity = RazorEntity::class, parentColumns = ["id"], childColumns = ["razorId"])])
@@ -39,6 +44,13 @@ data class HistoryEntity(
 
 @Dao
 interface CatalogDao {
+    @Query("SELECT * FROM attribute_settings")
+    fun observeAttributeSettings(): Flow<List<AttributeSettingEntity>>
+    @Query("SELECT * FROM attribute_settings")
+    suspend fun getAttributeSettings(): List<AttributeSettingEntity>
+    @Upsert suspend fun upsertAttributeSetting(setting: AttributeSettingEntity)
+    @Query("DELETE FROM attribute_settings WHERE fieldId = :id")
+    suspend fun deleteAttributeSetting(id: String)
     @Query("SELECT * FROM materials ORDER BY label COLLATE NOCASE")
     fun observeMaterials(): Flow<List<MaterialEntity>>
     @Query("SELECT * FROM materials WHERE id = :id")
@@ -46,8 +58,11 @@ interface CatalogDao {
     @Query("SELECT * FROM materials WHERE label = :label LIMIT 1")
     suspend fun findMaterialByLabel(label: String): MaterialEntity?
     @Insert suspend fun insertMaterial(material: MaterialEntity)
-    @Query("SELECT * FROM razors WHERE deletedAt IS NULL ORDER BY name COLLATE NOCASE")
+    @Update suspend fun updateMaterial(material: MaterialEntity)
+    @Query("SELECT * FROM razors WHERE deletedAt IS NULL AND archivedAt IS NULL ORDER BY name COLLATE NOCASE")
     fun observeAll(): Flow<List<RazorEntity>>
+    @Query("SELECT * FROM razors WHERE archivedAt IS NOT NULL AND deletedAt IS NULL ORDER BY name COLLATE NOCASE")
+    fun observeArchived(): Flow<List<RazorEntity>>
     @Query("SELECT * FROM razors WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     fun observeDeleted(): Flow<List<RazorEntity>>
     @Query("SELECT * FROM razors WHERE id = :id")
@@ -59,7 +74,7 @@ interface CatalogDao {
     suspend fun history(id: String): List<HistoryEntity>
 }
 
-@Database(entities = [RazorEntity::class, HistoryEntity::class, MaterialEntity::class], version = 4)
+@Database(entities = [RazorEntity::class, HistoryEntity::class, MaterialEntity::class, AttributeSettingEntity::class], version = 7)
 @ConstructedBy(CatalogDatabaseConstructor::class)
 abstract class CatalogDatabase : RoomDatabase() { abstract fun catalogDao(): CatalogDao }
 
