@@ -22,32 +22,79 @@ import kotlinx.serialization.json.put
 class CatalogRepository(private val db: CatalogDatabase) {
     val razors = db.catalogDao().observeAll()
     val materials = db.catalogDao().observeMaterials()
+    val attributeSettings = db.catalogDao().observeAttributeSettings()
     val deleted = db.catalogDao().observeDeleted()
-    suspend fun save(id: String?, name: String, manufacturer: String, materialId: String?, description: String, expectedRevision: Int? = null, model: String = "", country: String = "", productionYear: String = "", currentRecord: String = "", spineMeasurement: String = "", bladeWidthRecord: String = "", acquiredOn: String = "") = withContext(Dispatchers.IO) {
+    val archived = db.catalogDao().observeArchived()
+    suspend fun save(id: String?, name: String, manufacturer: String, materialId: String?, description: String, expectedRevision: Int? = null, model: String = "", country: String = "", productionYear: String = "", currentRecord: String = "", spineMeasurement: String = "", bladeWidthRecord: String = "", acquiredOn: String = "", tags: String = "") = withContext(Dispatchers.IO) {
         val cleaned = name.trim()
         require(cleaned.isNotEmpty()) { "Введите название карточки" }
         val spine = parseMeasurement(spineMeasurement, "Обух")
         val blade = parseMeasurement(bladeWidthRecord, "Ширина полотна")
         val date = parseDate(acquiredOn)
+        val tagValues = tags.split(',').map(String::trim).filter(String::isNotEmpty).distinct()
+        val tagsJson = Json.encodeToString(tagValues)
         db.useWriterConnection { connection -> connection.immediateTransaction {
             val dao = db.catalogDao()
             val before = id?.let { dao.find(it) ?: error("Карточка не найдена") }
             require(before == null || expectedRevision == before.revision) { "Карточка изменилась. Отмените редактирование и откройте её заново" }
             require(before?.deletedAt == null) { "Карточка находится в корзине" }
+            require(before?.archivedAt == null) { "Карточка находится в архиве" }
             require(materialId == null || dao.findMaterial(materialId) != null) { "Материал не найден" }
             val now = Instant.now().toString()
-            val current = RazorEntity(before?.id ?: UUID.randomUUID().toString(), cleaned, manufacturer.trim().ifEmpty { null }, materialId, description.takeUnless { it.isBlank() }, before?.createdAt ?: now, now, (before?.revision ?: 0) + 1, model = model.trim().ifEmpty { null }, country = country.trim().ifEmpty { null }, productionYear = productionYear.trim().ifEmpty { null }, currentRecord = currentRecord.takeUnless { it.isBlank() }, status = before?.status ?: "in_collection", spineMeasurement = spine, bladeWidthRecord = blade, acquiredOn = date)
+            val current = RazorEntity(before?.id ?: UUID.randomUUID().toString(), cleaned, manufacturer.trim().ifEmpty { null }, materialId, description.takeUnless { it.isBlank() }, before?.createdAt ?: now, now, (before?.revision ?: 0) + 1, model = model.trim().ifEmpty { null }, country = country.trim().ifEmpty { null }, productionYear = productionYear.trim().ifEmpty { null }, currentRecord = currentRecord.takeUnless { it.isBlank() }, status = before?.status ?: "in_collection", spineMeasurement = spine, bladeWidthRecord = blade, acquiredOn = date, tagsJson = tagsJson)
+            if (before != null && current.copy(updatedAt = before.updatedAt, revision = before.revision) == before) return@immediateTransaction before.id
             if (before == null) dao.insert(current) else dao.update(current)
-            dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), current.id, if (before == null) "created" else "updated", before?.let(::snapshot), snapshot(current), now))
+            dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), current.id, if (before == null) "created" else "updated", if (before != null) snapshot(before) else null, snapshot(current), now))
             current.id
         } }
     }
-    suspend fun addMaterial(label: String): String = withContext(Dispatchers.IO) {
+    suspend fun saveDraft(id: String?, draft: RazorDraft, expectedRevision: Int? = null): String = save(
+        id, draft.name, draft.manufacturer, draft.materialId, draft.description, expectedRevision,
+        draft.model, draft.country, draft.productionYear, draft.currentRecord, draft.spineMeasurement,
+        draft.bladeWidthRecord, draft.acquiredOn, draft.tags,
+    )
+
+    suspend fun updateField(id: String, field: CatalogField, value: String, expectedRevision: Int) {
+        require(field.editable) { "Поле доступно только для чтения" }
+        val before = withContext(Dispatchers.IO) { db.catalogDao().find(id) } ?: error("Карточка не найдена")
+        saveDraft(id, before.toDraft().withValue(field, value), expectedRevision)
+    }
+
+    suspend fun addMaterial(label: String, description: String = ""): String = withContext(Dispatchers.IO) {
         val normalized = label.trim()
         require(normalized.isNotEmpty()) { "Введите название материала" }
         db.useWriterConnection { connection -> connection.immediateTransaction {
             val dao = db.catalogDao()
-            dao.findMaterialByLabel(normalized)?.id ?: UUID.randomUUID().toString().also { dao.insertMaterial(MaterialEntity(it, normalized)) }
+            val existing = dao.findMaterialByLabel(normalized)
+            if (existing != null) {
+                require(description.isBlank() || existing.description == description) { "Материал уже существует; измените его описание в справочнике" }
+                existing.id
+            } else UUID.randomUUID().toString().also { dao.insertMaterial(MaterialEntity(it, normalized, description.takeUnless { text -> text.isBlank() })) }
+        } }
+    }
+    suspend fun renameField(field: CatalogField, label: String) = withContext(Dispatchers.IO) {
+        val normalized = label.trim()
+        require(normalized.isNotEmpty()) { "Введите подпись атрибута" }
+        require(normalized.length <= 80) { "Подпись атрибута слишком длинная" }
+        db.useWriterConnection { connection -> connection.immediateTransaction {
+            val dao = db.catalogDao()
+            val existing = dao.getAttributeSettings().associate { it.fieldId to it.label }
+            require(CatalogField.entries.none { it != field && (existing[it.id] ?: it.label).equals(normalized, ignoreCase = true) }) { "Атрибут с такой подписью уже существует" }
+            if (normalized == field.label) dao.deleteAttributeSetting(field.id)
+            else dao.upsertAttributeSetting(AttributeSettingEntity(field.id, normalized))
+        } }
+    }
+
+    suspend fun renameMaterial(id: String, label: String, description: String? = null) = withContext(Dispatchers.IO) {
+        val normalized = label.trim()
+        require(normalized.isNotEmpty()) { "Введите название материала" }
+        db.useWriterConnection { connection -> connection.immediateTransaction {
+            val dao = db.catalogDao()
+            val material = dao.findMaterial(id) ?: error("Материал не найден")
+            val existing = dao.findMaterialByLabel(normalized)
+            require(existing == null || existing.id == id) { "Материал с таким названием уже существует" }
+            val updated = material.copy(label = normalized, description = description?.takeUnless { it.isBlank() } ?: if (description == null) material.description else null)
+            if (material != updated) dao.updateMaterial(updated)
         } }
     }
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
@@ -66,9 +113,24 @@ class CatalogRepository(private val db: CatalogDatabase) {
             dao.update(after); dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), id, "restored", snapshot(before), snapshot(after), now))
         } }
     }
-    private fun snapshot(value: RazorEntity): String = Json.encodeToString(buildJsonObject {
-        put("id", value.id); put("name", value.name); put("manufacturer", value.manufacturer); put("materialId", value.materialId); put("description", value.description); put("model", value.model); put("country", value.country); put("productionYear", value.productionYear); put("currentRecord", value.currentRecord); put("status", value.status); put("spineMeasurement", value.spineMeasurement); put("bladeWidthRecord", value.bladeWidthRecord); put("acquiredOn", value.acquiredOn); put("revision", value.revision); put("deletedAt", value.deletedAt)
+    suspend fun setArchived(id: String, archive: Boolean) = withContext(Dispatchers.IO) {
+        db.useWriterConnection { connection -> connection.immediateTransaction {
+            val dao = db.catalogDao()
+            val before = dao.find(id) ?: error("Карточка не найдена")
+            require(before.deletedAt == null) { "Карточка находится в корзине" }
+            require((before.archivedAt == null) == archive) { "Состояние карточки уже изменилось" }
+            val now = Instant.now().toString()
+            val after = before.copy(archivedAt = if (archive) now else null, updatedAt = now, revision = before.revision + 1)
+            dao.update(after)
+            dao.insertHistory(HistoryEntity(UUID.randomUUID().toString(), id, if (archive) "archived" else "unarchived", snapshot(before), snapshot(after), now))
+        } }
+    }
+    private suspend fun snapshot(value: RazorEntity): String {
+        val materialLabel = value.materialId?.let { db.catalogDao().findMaterial(it)?.label }
+        return Json.encodeToString(buildJsonObject {
+        put("id", value.id); put("name", value.name); put("manufacturer", value.manufacturer); put("materialId", value.materialId); put("materialLabel", materialLabel); put("description", value.description); put("model", value.model); put("country", value.country); put("productionYear", value.productionYear); put("currentRecord", value.currentRecord); put("status", value.status); put("spineMeasurement", value.spineMeasurement); put("bladeWidthRecord", value.bladeWidthRecord); put("acquiredOn", value.acquiredOn); put("archivedAt", value.archivedAt); put("tags", Json.parseToJsonElement(value.tagsJson)); put("revision", value.revision); put("deletedAt", value.deletedAt)
     })
+    }
 }
 
 private fun parseMeasurement(input: String, label: String): String? {
@@ -117,5 +179,24 @@ private val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
+private val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE razors ADD COLUMN archivedAt TEXT")
+        connection.execSQL("ALTER TABLE razors ADD COLUMN tagsJson TEXT NOT NULL DEFAULT '[]'")
+    }
+}
+
+private val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE materials ADD COLUMN description TEXT")
+    }
+}
+
+private val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("CREATE TABLE IF NOT EXISTS `attribute_settings` (`fieldId` TEXT NOT NULL, `label` TEXT NOT NULL, PRIMARY KEY(`fieldId`))")
+    }
+}
+
 fun openCatalog(path: Path): CatalogDatabase = Room.databaseBuilder<CatalogDatabase>(name = path.toAbsolutePath().toString())
-    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).build()
+    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).build()

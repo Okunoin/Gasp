@@ -14,8 +14,8 @@ fun main(args: Array<String>) = application {
     DisposableEffect(model) { onDispose { model.close() } }
     Window(onCloseRequest = {
         when {
-            model.state.value.saving -> JOptionPane.showMessageDialog(null, "Дождитесь завершения сохранения.", "Gasp", JOptionPane.INFORMATION_MESSAGE)
-            model.state.value.editing -> if (JOptionPane.showConfirmDialog(null, "Несохранённые изменения будут потеряны. Закрыть окно?", "Gasp", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION) exitApplication()
+            model.state.value.saving || model.state.value.loading -> JOptionPane.showMessageDialog(null, "Дождитесь завершения операции.", "Gasp", JOptionPane.INFORMATION_MESSAGE)
+            (model.state.value.editing || model.state.value.tableEdit != null || model.state.value.technicalDirty) -> if (JOptionPane.showConfirmDialog(null, "Несохранённые изменения будут потеряны. Закрыть окно?", "Gasp", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION) exitApplication()
             else -> exitApplication()
         }
     }, title = "Gasp", state = rememberWindowState(width = 1280.dp, height = 720.dp)) {
