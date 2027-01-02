@@ -25,6 +25,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -57,7 +58,7 @@ private fun readHidden(prefs: Preferences?, key: String, fallback: Set<String>):
 
 data class TableEdit(val razorId: String, val field: CatalogField, val revision: Int, val value: String)
 
-data class CollectionState(val tableEdit: TableEdit? = null, val pastePreview: PastePreview? = null, val technicalDirty: Boolean = false, val selectedField: CatalogField? = null, val hiddenColumns: Set<String> = emptySet(), val hiddenOverview: Set<String> = emptySet(), val hiddenInspector: Set<String> = defaultInspectorHidden, val hiddenCatalog: Set<String> = defaultCatalogHidden, val columnWidths: Map<String, Int> = emptyMap(), val columnOrder: List<String> = parseColumnOrder(""), val fieldLabels: Map<String, String> = emptyMap(), val themeName: String = "Graphite", val items: List<RazorEntity> = emptyList(), val deleted: List<RazorEntity> = emptyList(), val archived: List<RazorEntity> = emptyList(), val materials: List<MaterialEntity> = emptyList(), val selectedId: String? = null, val editRevision: Int? = null, val loading: Boolean = false, val ready: Boolean = false, val saving: Boolean = false, val error: String? = null, val editing: Boolean = false, val name: String = "", val manufacturer: String = "", val model: String = "", val country: String = "", val productionYear: String = "", val currentRecord: String = "", val spineMeasurement: String = "", val bladeWidthRecord: String = "", val acquiredOn: String = "", val tags: String = "", val materialId: String? = null, val newMaterial: String = "", val description: String = "", val search: String = "", val confirmDelete: Boolean = false)
+data class CollectionState(val tableEdit: TableEdit? = null, val pastePreview: PastePreview? = null, val technicalDirty: Boolean = false, val selectedField: CatalogField? = null, val hiddenColumns: Set<String> = emptySet(), val hiddenOverview: Set<String> = emptySet(), val hiddenInspector: Set<String> = defaultInspectorHidden, val hiddenCatalog: Set<String> = defaultCatalogHidden, val columnWidths: Map<String, Int> = emptyMap(), val columnOrder: List<String> = parseColumnOrder(""), val fieldLabels: Map<String, String> = emptyMap(), val themeName: String = "Graphite", val vaultId: String? = null, val items: List<RazorEntity> = emptyList(), val deleted: List<RazorEntity> = emptyList(), val archived: List<RazorEntity> = emptyList(), val materials: List<MaterialEntity> = emptyList(), val selectedId: String? = null, val editRevision: Int? = null, val loading: Boolean = false, val ready: Boolean = false, val saving: Boolean = false, val error: String? = null, val editing: Boolean = false, val name: String = "", val manufacturer: String = "", val model: String = "", val country: String = "", val productionYear: String = "", val currentRecord: String = "", val spineMeasurement: String = "", val bladeWidthRecord: String = "", val acquiredOn: String = "", val tags: String = "", val materialId: String? = null, val newMaterial: String = "", val description: String = "", val search: String = "", val confirmDelete: Boolean = false)
 
 internal fun CollectionState.fieldVisible(field: CatalogField, area: DisplayArea): Boolean {
     if (field == CatalogField.NAME) return true
@@ -93,7 +94,7 @@ class CollectionModel(
     internal fun openVault(path: Path) {
         while (true) {
             val current = mutable.value
-            if (current.loading || current.saving || current.editing || current.technicalDirty || current.pastePreview != null) return
+            if (current.loading || current.saving || current.editing || current.tableEdit != null || current.technicalDirty || current.pastePreview != null) return
             if (mutable.compareAndSet(current, current.copy(loading = true, error = null))) break
         }
         scope.launch {
@@ -106,7 +107,7 @@ class CollectionModel(
                 try { prefs?.put("vault", opened.second.toString()) }
                 catch (e: Exception) { opened.first.close(); throw e }
                 observer?.cancelAndJoin(); db?.close(); db = opened.first; repo = CatalogRepository(opened.first)
-                mutable.value = CollectionState(ready = true, themeName = mutable.value.themeName, hiddenColumns = mutable.value.hiddenColumns, columnWidths = mutable.value.columnWidths, columnOrder = mutable.value.columnOrder,
+                mutable.value = CollectionState(ready = true, vaultId = opened.second.toString(), themeName = mutable.value.themeName, hiddenColumns = mutable.value.hiddenColumns, columnWidths = mutable.value.columnWidths, columnOrder = mutable.value.columnOrder,
                     hiddenOverview = mutable.value.hiddenOverview, hiddenInspector = mutable.value.hiddenInspector, hiddenCatalog = mutable.value.hiddenCatalog)
                 observer = scope.launch { try { combine(repo!!.razors, repo!!.deleted, repo!!.materials, repo!!.archived, repo!!.attributeSettings) { items, deleted, materials, archived, settings -> Triple(items, deleted, materials) to (archived to settings) }.collect { (entries, extras) -> mutable.update { it.copy(items = entries.first, deleted = entries.second, materials = entries.third, archived = extras.first, fieldLabels = extras.second.associate { setting -> setting.fieldId to setting.label }) } } } catch (e: CancellationException) { throw e } catch (e: Exception) { mutable.update { it.copy(error = "Не удалось загрузить коллекцию: ${e.message}") } } }
             } catch (e: Exception) { mutable.update { it.copy(loading = false, error = "Не удалось открыть хранилище: ${e.message}") } }
@@ -342,17 +343,16 @@ fun CollectionApp(model: CollectionModel) {
     var gallery by remember { mutableStateOf(true) }
     var technical by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
-    var settingsFocused by remember { mutableStateOf(false) }
+    var inspectorOpen by remember { mutableStateOf(true) }
+    var inspectorToggleFocused by remember { mutableStateOf(false) }
     var materialFilter by remember { mutableStateOf<MaterialFilter>(MaterialFilter.All) }
     var sort by remember { mutableStateOf(CatalogSort.NameAscending) }
     var filterExpanded by remember { mutableStateOf(false) }
     var sortExpanded by remember { mutableStateOf(false) }
-    LaunchedEffect(s.loading) {
-        if (s.loading) {
-            materialFilter = MaterialFilter.All
-            filterExpanded = false
-            sortExpanded = false
-        }
+    LaunchedEffect(s.vaultId) {
+        materialFilter = MaterialFilter.All
+        filterExpanded = false
+        sortExpanded = false
     }
     val p = theme.palette
     val current = s.items.find { it.id == s.selectedId }
@@ -370,32 +370,51 @@ fun CollectionApp(model: CollectionModel) {
             else -> false
         }
     }.background(p.workspace)) {
-        val inspector = maxWidth >= 1000.dp
+        val inspectorAvailable = maxWidth >= 1000.dp
         val sidebar = maxWidth >= 700.dp
-        Row(Modifier.fillMaxSize()) {
-            if (sidebar) Column(Modifier.width(220.dp).fillMaxHeight().background(p.sidebar).padding(16.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Txt("GASP", p, 20)
-                    Box(Modifier.semantics { contentDescription = "Настройки" }.border(if (settingsFocused) 2.dp else 1.dp, if (settingsFocused) p.accent else p.border, RoundedCornerShape(6.dp)).onFocusChanged { settingsFocused = it.isFocused }.clickable(role = Role.Button) { settingsOpen = true }.padding(horizontal = 10.dp, vertical = 4.dp)) { Txt("⚙", p, 18) }
+        Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().height(54.dp).background(p.sidebar).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.width(if (sidebar) 224.dp else 110.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GaspIcon(GaspIconKind.Collection, p.accent, 20.dp)
+                Txt("Gasp", p, 18)
+            }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                BasicText(if (technical) "Технические данные" else if (current != null) current.name else "Моя коллекция", maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = p.secondary, fontSize = 14.sp))
+            }
+            if (inspectorAvailable && !technical) {
+                val label = if (inspectorOpen) "Скрыть инспектор" else "Показать инспектор"
+                Box(Modifier.padding(start = 12.dp).semantics { contentDescription = label }
+                    .border(if (inspectorToggleFocused) 2.dp else 1.dp, if (inspectorToggleFocused) p.accent else p.sidebar, RoundedCornerShape(6.dp))
+                    .onFocusChanged { inspectorToggleFocused = it.isFocused }
+                    .clickable(role = Role.Button) { inspectorOpen = !inspectorOpen }.padding(7.dp)) {
+                    GaspIcon(GaspIconKind.Inspector, p.text, 18.dp)
                 }
-                Spacer(Modifier.height(24.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
-                Spacer(Modifier.height(16.dp))
-                NavigationItem("Коллекция", !technical, p, !s.editing && !s.saving && s.tableEdit == null && s.pastePreview == null && !s.technicalDirty) { technical = false; model.select(null) }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            if (sidebar) Column(Modifier.width(240.dp).fillMaxHeight().background(p.sidebar).padding(16.dp)) {
+                BasicText("БИБЛИОТЕКА", style = TextStyle(color = p.secondary, fontSize = 12.sp), modifier = Modifier.padding(start = 12.dp, bottom = 8.dp))
+                NavigationItem("Коллекция", GaspIconKind.Collection, !technical, p, !s.editing && !s.saving && s.tableEdit == null && s.pastePreview == null && !s.technicalDirty) { technical = false; model.select(null) }
                 if (!technical && current != null) {
                     BasicText(current.name, maxLines = 1, style = TextStyle(color = p.secondary, fontSize = 12.sp), modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 8.dp))
                 }
                 Spacer(Modifier.height(8.dp))
-                NavigationItem("Технические данные", technical, p, !s.editing && !s.saving && s.tableEdit == null && s.pastePreview == null) { technical = true }
+                NavigationItem("Технические данные", GaspIconKind.Table, technical, p, !s.editing && !s.saving && s.tableEdit == null && s.pastePreview == null) { technical = true }
                 Spacer(Modifier.height(16.dp))
                 Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
                 Spacer(Modifier.height(12.dp))
-                NavigationItem("Хранилище…", false, p, !s.loading && !s.saving && !s.editing && !s.technicalDirty) { model.chooseVault() }
+                NavigationItem("Хранилище…", GaspIconKind.Storage, false, p, !s.loading && !s.saving && !s.editing && s.tableEdit == null && s.pastePreview == null && !s.technicalDirty) { model.chooseVault() }
+                Spacer(Modifier.weight(1f))
+                NavigationItem("Настройки", GaspIconKind.Settings, false, p, true) { settingsOpen = true }
             }
             if (technical) TechnicalData(s, model, p, Modifier.weight(1f), showSettings = !sidebar, openSettings = { settingsOpen = true }) { technical = false }
             else Column(Modifier.weight(1f).fillMaxHeight().padding(24.dp).verticalScroll(rememberScrollState())) {
                 if (!sidebar) Row(Modifier.horizontalScroll(rememberScrollState())) { Btn("Коллекция", p, !s.editing && !s.saving) { model.select(null) }; Spacer(Modifier.width(8.dp)); Btn("Техданные", p, !s.editing && !s.saving) { technical = true }; Spacer(Modifier.width(8.dp)); Btn("Хранилище…", p, !s.editing && !s.saving && !s.loading) { model.chooseVault() }; Spacer(Modifier.width(8.dp)); Btn("⚙ Настройки", p) { settingsOpen = true } }
-                Txt(if (s.editing) if (s.selectedId == null) "Новая карточка" else "Изменить карточку" else current?.name ?: "Коллекция", p, 26)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Txt(if (s.editing) if (s.selectedId == null) "Новая карточка" else "Изменить карточку" else current?.name ?: "Коллекция", p, 26)
+                    if (s.ready && !s.editing && current == null) Btn("+ Новая карточка", p, !s.saving) { model.create() }
+                }
                 Spacer(Modifier.height(16.dp))
                 if (s.loading) Txt("Открываем хранилище…", p)
                 s.error?.let { Txt(it, p); Spacer(Modifier.height(12.dp)) }
@@ -421,7 +440,10 @@ fun CollectionApp(model: CollectionModel) {
                     Row { Btn(if (s.saving) "Сохранение…" else "Сохранить", p, !s.saving) { model.save() }; Spacer(Modifier.width(8.dp)); Btn("Отмена", p, !s.saving) { model.cancel() } }
                 } else if (s.ready && current != null) {
                     Box(Modifier.fillMaxWidth().height(120.dp).background(p.surface, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-                        BasicText("Фотография не добавлена", style = TextStyle(color = p.secondary, fontSize = 14.sp))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GaspIcon(GaspIconKind.Photo, p.secondary, 24.dp)
+                            BasicText("Фотография не добавлена", style = TextStyle(color = p.secondary, fontSize = 14.sp))
+                        }
                     }
                     Spacer(Modifier.height(20.dp))
                     Txt("Основные атрибуты", p, 18)
@@ -436,8 +458,8 @@ fun CollectionApp(model: CollectionModel) {
                     Btn("В архив", p, !s.saving) { model.setArchived(current.id, true) }
                     if (s.confirmDelete) { Spacer(Modifier.height(12.dp)); Txt("Удалить карточку из коллекции?", p); Row { Btn("Подтвердить", p) { model.delete() }; Btn("Отмена", p) { model.confirmDelete(false) } } }
                 } else if (s.ready) {
-                    Btn("+ Новая карточка", p) { model.create() }; Spacer(Modifier.height(16.dp))
-                    Field("Поиск", s.search, p) { model.field(search = it) }
+                    CatalogSearch(s.search, p) { model.field(search = it) }
+                    Spacer(Modifier.height(12.dp))
                     Row {
                         Btn((if (gallery) "✓ " else "") + "Карточки", p) { gallery = true }
                         Spacer(Modifier.width(8.dp))
@@ -449,13 +471,15 @@ fun CollectionApp(model: CollectionModel) {
                         MaterialFilter.Unknown -> "Неизвестный материал"
                         is MaterialFilter.Selected -> materialLabel(filter.id)
                     }
-                    Btn("Материал: $filterLabel ▾", p) { filterExpanded = !filterExpanded }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Btn("Материал: $filterLabel ▾", p) { filterExpanded = !filterExpanded }
+                        Btn("Сортировка: ${sort.label} ▾", p) { sortExpanded = !sortExpanded }
+                    }
                     if (filterExpanded) {
                         Btn("Все материалы", p) { materialFilter = MaterialFilter.All; filterExpanded = false }
                         Btn("Неизвестный материал", p) { materialFilter = MaterialFilter.Unknown; filterExpanded = false }
                         s.materials.forEach { material -> Btn(material.label, p) { materialFilter = MaterialFilter.Selected(material.id); filterExpanded = false } }
                     }
-                    Btn("Сортировка: ${sort.label} ▾", p) { sortExpanded = !sortExpanded }
                     if (sortExpanded) CatalogSort.entries.forEach { option -> Btn(option.label, p) { sort = option; sortExpanded = false } }
                     Spacer(Modifier.height(12.dp))
                     val filtered = catalogView(s.items, s.materials, s.search, materialFilter, sort)
@@ -468,7 +492,14 @@ fun CollectionApp(model: CollectionModel) {
                                 row.forEach { item ->
                                     var focused by remember(item.id) { mutableStateOf(false) }
                                     Column(Modifier.weight(1f).padding(vertical = 6.dp).border(if (focused) 2.dp else 1.dp, if (focused) p.accent else p.border, RoundedCornerShape(6.dp)).background(p.surface, RoundedCornerShape(6.dp)).onFocusChanged { focused = it.isFocused }.clickable(role = Role.Button) { model.select(item.id) }.padding(16.dp)) {
-                                        Txt(item.name, p, 16)
+                                        Box(Modifier.fillMaxWidth().height(96.dp).background(p.workspace, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                GaspIcon(GaspIconKind.Photo, p.secondary, 24.dp)
+                                                BasicText("Фото не добавлено", style = TextStyle(color = p.secondary, fontSize = 13.sp))
+                                            }
+                                        }
+                                        Spacer(Modifier.height(12.dp))
+                                        BasicText(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = TextStyle(color = p.text, fontSize = 16.sp))
                                         Spacer(Modifier.height(8.dp))
                                         CatalogField.entries.filter { it != CatalogField.NAME && s.fieldVisible(it, DisplayArea.Catalog) }.forEach { field ->
                                             Txt("${s.displayLabel(field)}: ${item.displayValue(field, materialNames)}", p)
@@ -489,7 +520,7 @@ fun CollectionApp(model: CollectionModel) {
                     if (s.deleted.isNotEmpty()) { Spacer(Modifier.height(24.dp)); Txt("Удалённые карточки", p, 16); s.deleted.forEach { item -> Btn("Восстановить: ${item.name}", p, !s.saving) { model.restore(item.id) } } }
                 }
             }
-            if (inspector && !technical) Column(Modifier.width(260.dp).fillMaxHeight().background(p.sidebar).padding(16.dp)) {
+            if (inspectorAvailable && inspectorOpen && !technical) Column(Modifier.width(260.dp).fillMaxHeight().background(p.sidebar).padding(16.dp)) {
                 Txt("Инспектор", p, 16); Spacer(Modifier.height(16.dp))
                 Box(Modifier.fillMaxWidth().height(1.dp).background(p.border)); Spacer(Modifier.height(16.dp))
                 if (current == null) Txt("Нет выбранной карточки", p) else {
@@ -500,6 +531,14 @@ fun CollectionApp(model: CollectionModel) {
                     }
                 }
             }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
+        Row(Modifier.fillMaxWidth().height(32.dp).background(p.workspace).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GaspIcon(GaspIconKind.Storage, p.secondary, 16.dp)
+            BasicText(if (s.ready) "Локальная коллекция" else "Хранилище не выбрано", style = TextStyle(color = p.secondary, fontSize = 12.sp))
+            Spacer(Modifier.weight(1f))
+            BasicText("Gasp", style = TextStyle(color = p.secondary, fontSize = 12.sp))
+        }
         }
     }
     if (settingsOpen) {
@@ -518,21 +557,34 @@ fun CollectionApp(model: CollectionModel) {
 }
 
 @Composable internal fun Txt(value: String, p: Palette, size: Int = 14) { BasicText(value, style = TextStyle(color = p.text, fontSize = size.sp)) }
+@Composable private fun CatalogSearch(value: String, p: Palette, onChange: (String) -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    BasicTextField(value, onChange, modifier = Modifier.testTag("field:Поиск").semantics { contentDescription = "Поиск по коллекции" }
+        .fillMaxWidth().border(if (focused) 2.dp else 1.dp, if (focused) p.accent else p.border, RoundedCornerShape(8.dp))
+        .background(p.workspace, RoundedCornerShape(8.dp)).onFocusChanged { focused = it.isFocused }.padding(horizontal = 12.dp, vertical = 10.dp),
+        textStyle = TextStyle(color = p.text, fontSize = 14.sp), cursorBrush = SolidColor(p.accent), singleLine = true,
+        decorationBox = { inner -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GaspIcon(GaspIconKind.Search, p.secondary, 17.dp)
+            Box(Modifier.weight(1f)) { if (value.isEmpty()) BasicText("Поиск по коллекции…", style = TextStyle(color = p.secondary, fontSize = 14.sp)); inner() }
+        } })
+}
 @Composable private fun AttributeText(label: String, value: String, p: Palette) {
     BasicText(buildAnnotatedString {
         withStyle(SpanStyle(color = p.secondary)) { append("$label: ") }
         withStyle(SpanStyle(color = p.text)) { append(value) }
     }, style = TextStyle(fontSize = 14.sp))
 }
-@Composable private fun NavigationItem(value: String, selected: Boolean, p: Palette, enabled: Boolean, click: () -> Unit) {
+@Composable private fun NavigationItem(value: String, icon: GaspIconKind, selected: Boolean, p: Palette, enabled: Boolean, click: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).semantics { contentDescription = value }
         .background(if (selected) p.selection else p.sidebar, RoundedCornerShape(6.dp))
         .border(if (focused) 2.dp else 1.dp, if (focused) p.accent else if (selected) p.selection else p.sidebar, RoundedCornerShape(6.dp))
         .onFocusChanged { focused = it.isFocused }
         .clickable(enabled = enabled, role = Role.Button, onClick = click)
-        .padding(horizontal = 12.dp, vertical = 9.dp)) {
-        BasicText(value, style = TextStyle(color = if (!enabled) p.secondary else if (selected) p.accent else p.text, fontSize = 14.sp))
+        .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val color = if (!enabled) p.secondary else if (selected) p.accent else p.text
+        GaspIcon(icon, color, 18.dp)
+        BasicText(value, style = TextStyle(color = color, fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 @Composable internal fun Btn(value: String, p: Palette, enabled: Boolean = true, click: () -> Unit) {

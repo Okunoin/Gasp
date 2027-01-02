@@ -18,6 +18,10 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -34,6 +38,58 @@ private class TestClipboard : ClipboardManager {
 
 @OptIn(ExperimentalTestApi::class)
 class CollectionUiTest {
+    @Test fun gallerySearchAndCardOpeningKeepInspectorAvailable() = runComposeUiTest {
+        val model = CollectionModel(persistSettings = false)
+        try {
+            model.openVault(Files.createTempDirectory("gasp-gallery-ui-"))
+            setContent { CollectionApp(model) }
+            waitUntil(timeoutMillis = 10_000) { model.state.value.ready && !model.state.value.loading }
+            listOf("Alpha", "Beta").forEachIndexed { index, name ->
+                model.create(); model.field(name = name); model.save()
+                waitUntil(timeoutMillis = 10_000) { !model.state.value.editing && model.state.value.items.size == index + 1 }
+            }
+            runOnIdle { model.select(null) }
+            onNodeWithText("Инспектор").assertExists()
+            onNodeWithContentDescription("Скрыть инспектор").performClick()
+            onNodeWithText("Инспектор").assertDoesNotExist()
+            onNodeWithContentDescription("Показать инспектор").performClick()
+            onNodeWithText("Инспектор").assertExists()
+            onAllNodesWithText("Фото не добавлено").assertCountEquals(2)
+            onNodeWithTag("field:Поиск").performTextInput("Alpha")
+            onNode(hasText("Alpha") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)).assertExists()
+            onNodeWithText("Beta").assertDoesNotExist()
+            onNode(hasText("Alpha") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)).performClick()
+            onNodeWithText("Основные атрибуты").assertExists()
+            onNodeWithText("Инспектор").assertExists()
+        } finally { model.close() }
+    }
+    @Test fun tableShowsAndClearsFilterAndResetsItWhenChangingVault() = runComposeUiTest {
+        val model = CollectionModel(persistSettings = false)
+        try {
+            val first = Files.createTempDirectory("gasp-filter-first-")
+            val second = Files.createTempDirectory("gasp-filter-second-")
+            model.openVault(first)
+            setContent { CollectionApp(model) }
+            waitUntil(timeoutMillis = 10_000) { model.state.value.ready && !model.state.value.loading }
+            onNodeWithText("Технические данные").performClick()
+            onNodeWithText("Фильтр по материалу").performClick()
+            onNodeWithText("Неизвестен").performClick()
+            onNodeWithText("Материал: Неизвестен").assertExists()
+            onNodeWithText("Сбросить фильтр").performClick()
+            onNodeWithText("Материал: Неизвестен").assertDoesNotExist()
+            onNodeWithText("Фильтр по материалу").performClick()
+            onNodeWithText("Неизвестен").performClick()
+            runOnIdle { model.openVault(second) }
+            waitUntil(timeoutMillis = 10_000) { model.state.value.vaultId == second.toRealPath().toString() && model.state.value.ready }
+            onNodeWithText("Материал: Неизвестен").assertDoesNotExist()
+            onNodeWithText("Сбросить фильтр").assertDoesNotExist()
+            model.createMaterial("Материал B", "") { }
+            waitUntil(timeoutMillis = 10_000) { model.state.value.materials.any { it.label == "Материал B" } }
+            model.create(); model.field(name = "Новая запись"); model.selectMaterial(model.state.value.materials.single().id); model.save()
+            waitUntil(timeoutMillis = 10_000) { !model.state.value.editing && model.state.value.items.size == 1 }
+            onNodeWithText("Новая запись").assertExists()
+        } finally { model.close() }
+    }
     @Test fun arrowNavigationScrollsToRowsOutsideTheViewport() = runComposeUiTest {
         val model = CollectionModel(persistSettings = false)
         try {
@@ -217,9 +273,13 @@ class CollectionUiTest {
             val id = model.state.value.items.single().id
             onNodeWithText("Технические данные").performClick()
             onNodeWithText("Атрибуты").performClick()
+            onNodeWithText("Текст · обязательное · редактируется").assertExists()
+            onAllNodesWithText("Десятичное число · необязательное · редактируется · единица: мм").assertCountEquals(2)
+            onNodeWithText("Статус · системное · только чтение").assertExists()
             onNodeWithText("Обзор: ✓ Производитель").performScrollTo().performClick()
-            onNodeWithText("✓ Производитель").performClick()
+            onNodeWithText("✓ Производитель").performScrollTo().performClick()
             onNodeWithText("+ ширина: Производитель").performScrollTo().performClick()
+            onNodeWithText("Переименовать поле: Страна").performScrollTo()
             onNodeWithText("← порядок: Модель").performScrollTo().performClick()
             kotlin.test.assertTrue(model.state.value.columnOrder.indexOf(com.gasp.data.CatalogField.MODEL.id) < model.state.value.columnOrder.indexOf(com.gasp.data.CatalogField.MANUFACTURER.id))
             kotlin.test.assertEquals(200, model.state.value.columnWidths[com.gasp.data.CatalogField.MANUFACTURER.id])
@@ -332,7 +392,7 @@ class CollectionUiTest {
             onNodeWithText("Материал: Неизвестный материал ▾").performClick()
             onNodeWithText("Все материалы").performClick()
             onNodeWithText("Sample").performClick()
-            onNodeWithText("В архив").performClick()
+            onNodeWithText("В архив").performScrollTo().performClick()
             waitUntil(timeoutMillis = 10_000) { model.state.value.archived.size == 1 && model.state.value.items.isEmpty() }
             onNodeWithText("Вернуть из архива: Sample").performScrollTo().performClick()
             waitUntil(timeoutMillis = 10_000) { model.state.value.items.size == 1 && model.state.value.archived.isEmpty() }

@@ -39,6 +39,11 @@ internal fun TechnicalData(state: CollectionState, model: CollectionModel, p: Pa
     var sort by remember { mutableStateOf(CatalogSort.NameAscending) }
     var filtersOpen by remember { mutableStateOf(false) }
     var sortOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(state.vaultId) {
+        filter = MaterialFilter.All
+        filtersOpen = false
+        sortOpen = false
+    }
     fun columnWidth(field: CatalogField) = (state.columnWidths[field.id] ?: 180).dp
     var newMaterial by remember { mutableStateOf("") }
     var newMaterialDescription by remember { mutableStateOf("") }
@@ -111,6 +116,17 @@ internal fun TechnicalData(state: CollectionState, model: CollectionModel, p: Pa
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("Фильтр по материалу", p) { filtersOpen = !filtersOpen }
                     Btn("Сортировка: ${sort.label}", p) { sortOpen = !sortOpen }
+                }
+                if (filter != MaterialFilter.All) {
+                    val filterName = when (val active = filter) {
+                        MaterialFilter.All -> "Все материалы"
+                        MaterialFilter.Unknown -> "Неизвестен"
+                        is MaterialFilter.Selected -> materialLabels[active.id] ?: "Материал недоступен"
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Txt("Материал: $filterName", p, 12)
+                        Btn("Сбросить фильтр", p) { filter = MaterialFilter.All; filtersOpen = false }
+                    }
                 }
                 if (filtersOpen) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -222,7 +238,13 @@ internal fun TechnicalData(state: CollectionState, model: CollectionModel, p: Pa
                                 Btn("Отмена подписи", p, !state.saving) { renameFieldId = null }
                             }
                         } else Btn("Переименовать поле: ${state.fieldLabel(field)}", p, !state.saving) { renameFieldId = field; renameFieldText = state.fieldLabel(field) }
-                        Txt("${field.type.label()} · ${if (field.editable) "редактируется" else "только чтение"}", p, 12)
+                        val requirement = when (field) {
+                            CatalogField.NAME -> "обязательное"
+                            CatalogField.STATUS -> "системное"
+                            else -> "необязательное"
+                        }
+                        val unit = if (field.type == FieldType.Decimal) " · единица: мм" else ""
+                        Txt("${field.type.label()} · $requirement · ${if (field.editable) "редактируется" else "только чтение"}$unit", p, 12)
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(DisplayArea.Overview, DisplayArea.Inspector, DisplayArea.Catalog).forEach { area ->
                                 Btn("${area.label}: ${if (state.fieldVisible(field, area)) "✓" else "○"} ${state.fieldLabel(field)}", p, field != CatalogField.NAME) { model.toggleFieldVisibility(area, field) }

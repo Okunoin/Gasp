@@ -28,6 +28,57 @@ private class MemoryPreferences : AbstractPreferences(null, "") {
 }
 
 class CollectionModelTest {
+    @Test fun tableDataAndSettingsSurviveModelRestart() = runBlocking {
+        val preferences = MemoryPreferences()
+        val path = Files.createTempDirectory("gasp-table-restart-")
+        val first = CollectionModel(prefs = preferences)
+        try {
+            first.openVault(path)
+            withTimeout(10_000) { first.state.first { it.ready && !it.loading } }
+            first.createMaterial("Material", "Description") { }
+            val material = withTimeout(10_000) { first.state.first { !it.saving && it.materials.size == 1 } }.materials.single()
+            first.create(); first.field(name = "Entry", manufacturer = "Maker"); first.selectMaterial(material.id); first.save()
+            withTimeout(10_000) { first.state.first { !it.editing && it.items.size == 1 } }
+            first.renameField(CatalogField.MANUFACTURER, "Maker label") { }
+            withTimeout(10_000) { first.state.first { !it.saving && it.fieldLabels[CatalogField.MANUFACTURER.id] == "Maker label" } }
+            first.toggleColumn(CatalogField.COUNTRY)
+            first.adjustColumnWidth(CatalogField.MODEL, 20)
+            first.moveColumn(CatalogField.COUNTRY, -1)
+        } finally { first.close() }
+        val second = CollectionModel(prefs = preferences)
+        try {
+            val restored = withTimeout(10_000) { second.state.first { it.ready && !it.loading && it.items.size == 1 && it.fieldLabels[CatalogField.MANUFACTURER.id] == "Maker label" } }
+            assertEquals("Maker", restored.items.single().manufacturer)
+            assertEquals("Material", restored.materials.single { it.id == restored.items.single().materialId }.label)
+            assertTrue(CatalogField.COUNTRY.id in restored.hiddenColumns)
+            assertEquals(200, restored.columnWidths[CatalogField.MODEL.id])
+            assertTrue(restored.columnOrder.indexOf(CatalogField.COUNTRY.id) < restored.columnOrder.indexOf(CatalogField.MODEL.id))
+        } finally { second.close() }
+    }
+    @Test fun switchingVaultDoesNotDiscardAnUnfinishedCellEdit() = runBlocking {
+        val first = Files.createTempDirectory("gasp-vault-edit-first-")
+        val second = Files.createTempDirectory("gasp-vault-edit-second-")
+        val model = CollectionModel(persistSettings = false)
+        try {
+            model.openVault(first)
+            withTimeout(10_000) { model.state.first { it.ready && !it.loading } }
+            model.create(); model.field(name = "Saved card"); model.save()
+            val created = withTimeout(10_000) { model.state.first { !it.editing && it.items.size == 1 } }
+            val id = created.items.single().id
+            model.openTableCell(id, CatalogField.MANUFACTURER)
+            model.tableValue("Pending value")
+            model.openVault(second)
+            assertEquals(first.toRealPath().toString(), model.state.value.vaultId)
+            assertEquals("Pending value", model.state.value.tableEdit?.value)
+            model.saveTableCell()
+            withTimeout(10_000) { model.state.first { !it.saving && it.tableEdit == null && it.items.singleOrNull()?.manufacturer == "Pending value" } }
+            model.openVault(second)
+            withTimeout(10_000) { model.state.first { it.ready && it.vaultId == second.toRealPath().toString() } }
+            model.openVault(first)
+            val reopened = withTimeout(10_000) { model.state.first { it.ready && it.vaultId == first.toRealPath().toString() && it.items.size == 1 } }
+            assertEquals("Pending value", reopened.items.single().manufacturer)
+        } finally { model.close() }
+    }
     @Test fun savedCellIsNotReportedAsFailedIfNextRowDisappears() = runBlocking {
         val path = Files.createTempDirectory("gasp-next-missing-")
         val model = CollectionModel(persistSettings = false)
